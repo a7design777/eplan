@@ -13,7 +13,8 @@ import type {
 } from '../types';
 import { buildSegmentIndex, distanceToIndexedLine, haversineKm, simplifyLine } from '../lib/geo';
 import { stationsAlongRoute } from '../stations/query';
-import { chargeTime, requiredSocPct, usableStationPowerKw } from './charge-curve';
+import { batteryTempAfterDriving, chargeTime, requiredSocPct, usableStationPowerKw } from './charge-curve';
+import { chargerGaps } from './gaps';
 import { stopCost, tripCost } from './pricing';
 import { cumulativeEnergyKwh, energyAtDistanceKwh } from './consumption';
 import type { RouteResult, RoutingProvider } from './provider';
@@ -172,7 +173,7 @@ function score(
   // Станції з одним портом і давно не підтверджені менш надійні — знижуємо,
   // але не відкидаємо: інколи іншої поруч просто немає.
   const fewPortsPenalty = c.station.portCount <= FEW_PORTS ? 0.25 : 0;
-  const stalePenalty = isStale(c.station, nowSec) ? 0.2 : 0;
+  const stalePenalty = isStale(c.station, nowSec) ? 0.5 : 0;
 
   // При «частих коротких» їхати якнайдалі не треба — цінна зарядка біля позначки.
   let placement: number;
@@ -409,7 +410,10 @@ export function trimStops(
       targetSoc,
       stationPowerKw,
       Infinity,
-      filters.temperatureC,
+      batteryTempAfterDriving(
+        filters.temperatureC,
+        cur.candidate.distanceKm + (req.drivenKm ?? 0),
+      ),
     );
 
     if (result.endSocPct + 0.5 < targetSoc) {
@@ -481,7 +485,10 @@ export async function planForRoute(
     points,
     Math.max(filters.maxDetourKm, NEARBY_CORRIDOR_KM),
   );
-  const candidates = nearbyCandidates.filter((c) => c.detourKm <= filters.maxDetourKm);
+  const excluded = new Set(req.excludedStationIds ?? []);
+  const candidates = nearbyCandidates.filter(
+    (c) => c.detourKm <= filters.maxDetourKm && !excluded.has(c.station.id),
+  );
 
   const selection = selectStops(candidates, points, cumulative, req);
   const trimmed = trimStops(selection.stops, points, cumulative, req);
@@ -532,6 +539,12 @@ export async function planForRoute(
     unreachable: selection.unreachable,
     warnings,
     nearbyStations,
+    // Рахуємо з усіх станцій: у список для мапи влазять лише найпотужніші,
+    // і за ним «порожніми» виглядали ділянки, де зарядки насправді є.
+    chargerGaps: chargerGaps(
+      nearbyCandidates.map((c) => c.distanceKm),
+      points[points.length - 1]?.distanceKm ?? 0,
+    ),
   };
 }
 
@@ -633,6 +646,10 @@ export async function routeThroughStops(
     ...draft,
     stops,
     nearbyStations: nearby,
+    chargerGaps: draft.chargerGaps?.map((g) => ({
+      fromKm: (g.fromKm * real.distanceKm) / route.distanceKm,
+      toKm: (g.toKm * real.distanceKm) / route.distanceKm,
+    })),
     linkPoints: via.map((v) => v.point),
     geometry: simplifyLine(
       points.map((p) => [p.lon, p.lat] as [number, number]),

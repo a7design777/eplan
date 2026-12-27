@@ -61,6 +61,20 @@ export function batteryTemperatureFactor(temperatureC: number): number {
   return Math.max(0.2, factor);
 }
 
+/** До такої температури батарея гріється сама від їзди, °C. */
+const DRIVING_BATTERY_C = 20;
+/** Наскільки вона тепліє за кілометр. Оцінка, не вимір: +12 °C за 150 км траси. */
+const WARMING_C_PER_KM = 0.08;
+
+/**
+ * Температура батареї після drivenKm дороги. Раніше бралась температура повітря,
+ * і взимку кожна зупинка виглядала як зарядка щойно з морозу.
+ */
+export function batteryTempAfterDriving(ambientC: number, drivenKm: number): number {
+  if (ambientC >= DRIVING_BATTERY_C) return ambientC;
+  return Math.min(DRIVING_BATTERY_C, ambientC + Math.max(0, drivenKm) * WARMING_C_PER_KM);
+}
+
 /**
  * Потужність, яку авто прийме при заданому SoC, кВт.
  * Лінійна інтерполяція між точками кривої, обмежена потужністю станції.

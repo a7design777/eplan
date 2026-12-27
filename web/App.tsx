@@ -23,6 +23,7 @@ import {
   saveMapNetworks,
   saveSheetCollapsed,
 } from './lib/prefs';
+import { remainingVia } from './lib/progress';
 import { clearRouteLink, decodeRouteLink, encodeRouteLink } from './lib/share';
 import type {
   PlanFilters,
@@ -106,6 +107,10 @@ export function App() {
   /** Станції, які користувач сам призначив зупинками на мапі. */
   const [forcedStationIds, setForcedStationIds] = useState<number[]>([]);
   const [selectedStation, setSelectedStation] = useState<Station | null>(null);
+  /** Станції, відкинуті кнопкою «Інша зарядка». */
+  const [excludedStationIds, setExcludedStationIds] = useState<number[]>([]);
+  // Проїхане прив'язане до точки, звідки перераховували: інший старт — інша поїздка.
+  const [driven, setDriven] = useState<{ at: string; km: number }>({ at: '', km: 0 });
 
   /**
    * Додати або прибрати обов'язкову зупинку. Маршрут перебудовується не одразу:
@@ -158,6 +163,7 @@ export function App() {
     setTargetSocPct(shared.targetSocPct);
     setFilters({ ...DEFAULT_FILTERS, ...shared.filters });
     setForcedStationIds(shared.forcedStationIds ?? []);
+    setExcludedStationIds(shared.excludedStationIds ?? []);
     clearRouteLink();
   }, [shared]);
 
@@ -380,14 +386,26 @@ export function App() {
   }, []);
   const canPlan = waypoints.length >= 2 && vehicle !== null && !planning;
 
+  const drivenKm = slots[0] && driven.at === pointsKey([slots[0]]) ? driven.km : 0;
+
   const buildRequest = (): PlanRequest | null => {
     if (!vehicle || waypoints.length < 2) return null;
-    return { waypoints, vehicle, startSocPct, targetSocPct, filters, forcedStationIds };
+    return {
+      waypoints,
+      vehicle,
+      startSocPct,
+      targetSocPct,
+      filters,
+      forcedStationIds,
+      excludedStationIds,
+      drivenKm,
+    };
   };
 
-  const runPlan = async () => {
-    const req = buildRequest();
-    if (!req) return;
+  const runPlan = async (patch: Partial<PlanRequest> = {}) => {
+    const base = buildRequest();
+    const req = base && { ...base, ...patch };
+    if (!req || planning) return;
     setPlanning(true);
     // Звільняємо мапу одразу: там з'явиться маршрут, а етапи видно й на кнопці смужки.
     setSheet('peek');
@@ -421,6 +439,54 @@ export function App() {
     } catch (e) {
       setError((e as Error).message);
     }
+  };
+
+  const swapStop = (stationId: number) => {
+    const excluded = [...excludedStationIds, stationId];
+    const forced = forcedStationIds.filter((id) => id !== stationId);
+    setExcludedStationIds(excluded);
+    setForcedStationIds(forced);
+    void runPlan({ excludedStationIds: excluded, forcedStationIds: forced });
+  };
+
+  /** Перерахунок у дорозі: старт тут, із тим зарядом, що є зараз. */
+  const replanFromHere = () => {
+    if (!shownPlan || !vehicle) return;
+    const answer = window.prompt('Скільки зараз заряду, %?', '50');
+    if (answer === null) return;
+    const soc = Math.round(Number(answer.replace('%', '').trim()));
+    if (!(soc >= 1 && soc <= 100)) {
+      setError('Вкажіть заряд числом від 1 до 100');
+      return;
+    }
+    if (!navigator.geolocation) {
+      setError('Браузер не підтримує геолокацію');
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        setLocating(false);
+        const here: Waypoint = { lat: coords.latitude, lon: coords.longitude, name: 'Я тут' };
+        const rest = remainingVia(shownPlan.geometry, here, waypoints.slice(1, -1));
+        const next = [here, ...rest.via, waypoints[waypoints.length - 1]!];
+        const km = drivenKm + rest.drivenKm;
+        // Поточний заряд — разовий, він не стає налаштуванням «за замовчуванням».
+        borrowedRef.current = {
+          seen: false,
+          json: JSON.stringify({ vehicle, startSocPct: soc, targetSocPct, filters }),
+        };
+        setSlots(next);
+        setStartSocPct(soc);
+        setDriven({ at: pointsKey([here]), km });
+        void runPlan({ waypoints: next, startSocPct: soc, drivenKm: km });
+      },
+      () => {
+        setLocating(false);
+        setError('Не вдалося визначити місцеположення');
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 },
+    );
   };
 
   const [shareLabel, setShareLabel] = useState('Поділитись');
@@ -460,6 +526,11 @@ export function App() {
         filters: restored,
       }) };
       setForcedStationIds(row.request.forcedStationIds ?? []);
+      setExcludedStationIds(row.request.excludedStationIds ?? []);
+      setDriven({
+        at: pointsKey(row.request.waypoints.slice(0, 1)),
+        km: row.request.drivenKm ?? 0,
+      });
       setSlots(row.request.waypoints);
       setVehicle(row.request.vehicle);
       setStartSocPct(row.request.startSocPct);
@@ -566,7 +637,7 @@ export function App() {
                   : 'Адреси та налаштування ▴'}
               </span>
             </button>
-            <button type="button" className="btn btn-primary" disabled={!canPlan} onClick={runPlan}>
+            <button type="button" className="btn btn-primary" disabled={!canPlan} onClick={() => void runPlan()}>
               {planButtonContent('Прокласти')}
             </button>
           </div>
@@ -706,7 +777,7 @@ export function App() {
             />
           )}
 
-          <button className="btn btn-primary btn-block plan-button" disabled={!canPlan} onClick={runPlan}>
+          <button className="btn btn-primary btn-block plan-button" disabled={!canPlan} onClick={() => void runPlan()}>
             {planButtonContent('Прокласти маршрут')}
           </button>
 
@@ -731,7 +802,23 @@ export function App() {
             </div>
           )}
 
-          {shownPlan && <PlanSummary plan={shownPlan} temperatureC={result?.temperatureC} />}
+          {shownPlan && <PlanSummary
+              plan={shownPlan}
+              temperatureC={result?.temperatureC}
+              onSwapStop={swapStop}
+            />}
+
+          {shownPlan && (
+            <button type="button" className="btn btn-block" disabled={locating} onClick={replanFromHere}>
+              ◎ Перерахувати звідси
+            </button>
+          )}
+
+          {excludedStationIds.length > 0 && (
+            <button type="button" className="btn-plain" onClick={() => setExcludedStationIds([])}>
+              Відкинуто зарядок: {excludedStationIds.length} — повернути
+            </button>
+          )}
 
           {shownPlan && (
             <div className="row">

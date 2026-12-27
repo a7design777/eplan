@@ -4,6 +4,7 @@ export interface Env {
   ASSETS: Fetcher;
   VALHALLA_URL: string;
   VALHALLA_CLIENT_ID: string;
+  GEOAPIFY_KEY?: string;
   OCM_API_KEY?: string;
   /**
    * Код запрошення. Поки він заданий, зареєструватись можна лише з ним —
@@ -150,6 +151,10 @@ export interface PlanRequest {
    * зупинитись саме на них, а проміжки за потреби добере автоматично.
    */
   forcedStationIds: number[];
+  /** Станції, які людина відкинула кнопкою «Інша зарядка». */
+  excludedStationIds?: number[];
+  /** Скільки вже проїхано до старту — при перерахунку в дорозі батарея тепла. */
+  drivenKm?: number;
 }
 
 export interface ChargeStop {
@@ -204,6 +209,8 @@ export interface RoutePlan {
    * заміни. Обмежені кількістю: уся вибірка може бути в тисячі точок.
    */
   nearbyStations: NearbyStation[];
+  /** Ділянки маршруту без жодної придатної зарядки поруч, км від старту. */
+  chargerGaps?: { fromKm: number; toKm: number }[];
   /** Усі точки по порядку: задані користувачем і зарядки. Для посилань у навігатори. */
   linkPoints?: Waypoint[];
 }

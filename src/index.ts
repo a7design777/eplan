@@ -104,13 +104,16 @@ api.get('/geocode', async (c) => {
 
   // full — людина сама натиснула «Пошук», а не просто друкує.
   const full = c.req.query('full') === '1';
-  const key = `geocode2:${full ? 'full:' : ''}${q.toLowerCase()}${near ? `@${lat},${lon}` : ''}`;
+  const key = `geocode3:${full ? 'full:' : ''}${q.toLowerCase()}${near ? `@${lat},${lon}` : ''}`;
   const cached = await c.env.CACHE.get(key, 'json');
   if (cached) return c.json(cached);
 
   let result;
   try {
-    result = await searchPlaces(q, near, { submitted: full });
+    result = await searchPlaces(q, near, {
+      submitted: full,
+      geoapifyKey: c.env.GEOAPIFY_KEY,
+    });
   } catch (err) {
     console.error('Геокодування недоступне', err);
     return c.json({ error: 'Сервіс геокодування недоступний' }, 502);

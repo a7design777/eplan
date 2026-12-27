@@ -1,5 +1,4 @@
 import type { LatLon, Waypoint } from '../types';
-import { haversineKm } from '../lib/geo';
 
 /**
  * Геокодування: Photon, а коли він відмовляє — запасні безкоштовні сервіси.
@@ -11,6 +10,7 @@ import { haversineKm } from '../lib/geo';
  */
 const PHOTON = 'https://photon.komoot.io';
 const OPEN_METEO = 'https://geocoding-api.open-meteo.com/v1/search';
+const GEOAPIFY = 'https://api.geoapify.com/v1/geocode/autocomplete';
 const NOMINATIM_SEARCH = 'https://nominatim.openstreetmap.org/search';
 const NOMINATIM_REVERSE = 'https://nominatim.openstreetmap.org/reverse';
 
@@ -23,12 +23,14 @@ export type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 export interface SearchOptions {
   /** Явний пошук, а не підказки під час набору: тільки тоді можна йти в Nominatim. */
   submitted?: boolean;
+  /** Ключ безкоштовного тарифу Geoapify. Без нього цей сервіс пропускаємо. */
+  geoapifyKey?: string;
   fetcher?: Fetcher;
 }
 
 export interface SearchResult {
   places: Waypoint[];
-  source: 'photon' | 'nominatim' | 'open-meteo';
+  source: 'photon' | 'geoapify' | 'nominatim' | 'open-meteo';
   /** Чим відповів Photon, якщо довелось брати запасний: без цього причину не з'ясувати. */
   photonError?: string;
 }
@@ -62,6 +64,7 @@ async function photonSearch(fetcher: Fetcher, q: string, near: LatLon | null): P
 
 interface OpenMeteoResponse {
   results?: {
+    population?: number;
     name: string;
     latitude: number;
     longitude: number;
@@ -70,26 +73,42 @@ interface OpenMeteoResponse {
   }[];
 }
 
-async function openMeteoSearch(
-  fetcher: Fetcher,
-  q: string,
-  near: LatLon | null,
-): Promise<Waypoint[]> {
+async function openMeteoSearch(fetcher: Fetcher, q: string): Promise<Waypoint[]> {
   // Мова впливає і на те, за якими назвами шукати: кирилиці потрібна українська.
   const language = /[\u0400-\u04FF]/.test(q) ? 'uk' : 'en';
-  // Беремо із запасом: сервіс не вміє «поруч», тож сортуємо самі.
   const data = await getJson<OpenMeteoResponse>(
     fetcher,
     `${OPEN_METEO}?name=${encodeURIComponent(q)}&count=20&language=${language}`,
   );
-  const places = (data.results ?? []).map((r) => ({
-    lat: r.latitude,
-    lon: r.longitude,
-    name: joinName([r.name, r.admin1, r.country]),
-  }));
-  // Без підказки «де я» лишаємо порядок сервісу: спершу найбільші міста.
-  if (near) places.sort((a, b) => haversineKm(near, a) - haversineKm(near, b));
-  return places.slice(0, LIMIT);
+  /*
+   * Точна назва, далі — за населенням. Близькість тут не годиться: на «Munich»
+   * першим ставало чеське село Mnich лише тому, що воно ближче до Берліна.
+   */
+  const wanted = q.toLowerCase();
+  const exact = (name: string): number => (name.toLowerCase() === wanted ? 1 : 0);
+  return (data.results ?? [])
+    .sort((a, b) => exact(b.name) - exact(a.name) || (b.population ?? 0) - (a.population ?? 0))
+    .slice(0, LIMIT)
+    .map((r) => ({
+      lat: r.latitude,
+      lon: r.longitude,
+      name: joinName([r.name, r.admin1, r.country]),
+    }));
+}
+
+async function geoapifySearch(
+  fetcher: Fetcher,
+  q: string,
+  near: LatLon | null,
+  key: string,
+): Promise<Waypoint[]> {
+  // У Geoapify порядок «довгота, широта».
+  const bias = near ? `&bias=proximity:${near.lon},${near.lat}` : '';
+  const data = await getJson<{ results?: { lat: number; lon: number; formatted: string }[] }>(
+    fetcher,
+    `${GEOAPIFY}?text=${encodeURIComponent(q)}&format=json&lang=uk&limit=${LIMIT}${bias}&apiKey=${key}`,
+  );
+  return (data.results ?? []).map((r) => ({ lat: r.lat, lon: r.lon, name: r.formatted }));
 }
 
 async function nominatimSearch(
@@ -112,12 +131,21 @@ async function nominatimSearch(
 export async function searchPlaces(
   q: string,
   near: LatLon | null,
-  { submitted = false, fetcher = (url, init) => fetch(url, init) }: SearchOptions = {},
+  { submitted = false, geoapifyKey, fetcher = (url, init) => fetch(url, init) }: SearchOptions = {},
 ): Promise<SearchResult> {
   try {
     return { places: await photonSearch(fetcher, q, near), source: 'photon' };
   } catch (err) {
     const photonError = (err as Error).message;
+    // Вміє підказувати вулиці під час набору, чого не можуть запасні без ключа.
+    if (geoapifyKey) {
+      try {
+        const places = await geoapifySearch(fetcher, q, near, geoapifyKey);
+        if (places.length > 0) return { places, source: 'geoapify', photonError };
+      } catch {
+        // Ліміт або невірний ключ — ідемо далі.
+      }
+    }
     if (submitted) {
       try {
         const places = await nominatimSearch(fetcher, q, near);
@@ -127,7 +155,7 @@ export async function searchPlaces(
       }
     }
     return {
-      places: await openMeteoSearch(fetcher, q, near),
+      places: await openMeteoSearch(fetcher, q),
       source: 'open-meteo',
       photonError,
     };

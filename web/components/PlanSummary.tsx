@@ -8,7 +8,14 @@ export const fmtDuration = (min: number): string => {
   return h > 0 ? `${h} год ${m} хв` : `${m} хв`;
 };
 
-export function PlanSummary({ plan, temperatureC }: { plan: RoutePlan; temperatureC?: number }) {
+interface Props {
+  plan: RoutePlan;
+  temperatureC?: number;
+  /** Відкинути зупинку й одразу перерахувати маршрут без неї. */
+  onSwapStop: (stationId: number) => void;
+}
+
+export function PlanSummary({ plan, temperatureC, onSwapStop }: Props) {
   const routePoints: Waypoint[] = plan.linkPoints ?? [
     plan.waypoints[0]!,
     ...plan.stops.map((s) => ({ lat: s.station.lat, lon: s.station.lon, name: s.station.name })),
@@ -173,6 +180,9 @@ export function PlanSummary({ plan, temperatureC }: { plan: RoutePlan; temperatu
                 >
                   Google Maps
                 </a>
+                <button type="button" className="link-btn" onClick={() => onSwapStop(s.station.id)}>
+                  Інша зарядка
+                </button>
               </div>
             </div>
           ))}

@@ -36,6 +36,7 @@ export function encodeRouteLink(req: PlanRequest): string {
     t: req.targetSocPct,
     f: req.filters,
     x: req.forcedStationIds,
+    n: req.excludedStationIds,
   };
   const url = new URL(window.location.href);
   url.hash = '';
@@ -56,6 +57,7 @@ export function decodeRouteLink(): PlanRequest | null {
       t: number;
       f: PlanRequest['filters'];
       x?: number[];
+      n?: number[];
     };
     if (!Array.isArray(p.w) || p.w.length < 2 || !p.v) return null;
 
@@ -66,6 +68,7 @@ export function decodeRouteLink(): PlanRequest | null {
       targetSocPct: p.t,
       filters: p.f,
       forcedStationIds: Array.isArray(p.x) ? p.x : [],
+      excludedStationIds: Array.isArray(p.n) ? p.n : [],
     };
   } catch {
     // Обрізане чи підправлене посилання — просто відкриваємо порожній планувальник.
