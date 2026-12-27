@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { projectStations, selectStops, trimStops } from '../src/routing/planner';
+import {
+  projectStations,
+  routeThroughStops,
+  selectStops,
+  trimStops,
+} from '../src/routing/planner';
+import { usableStationPowerKw } from '../src/routing/charge-curve';
+import { midpointAlong } from '../src/lib/geo';
+import type { RouteResult, RoutingProvider } from '../src/routing/provider';
+import type { RoutePlan } from '../src/types';
 import { cumulativeEnergyKwh } from '../src/routing/consumption';
 import type { PlanFilters, PlanRequest, RoutePoint, Station, Vehicle } from '../src/types';
 
@@ -384,5 +393,105 @@ describe('trimStops', () => {
     const trimmed = trimStops(selected.stops, points, cum, request());
     expect(trimmed.arrivalSocPct).not.toBeNull();
     expect(trimmed.arrivalSocPct!).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe('usableStationPowerKw', () => {
+  const car: Vehicle = { ...vehicle, connectors: ['ccs', 'type2'] };
+
+  it('AC обмежує бортовим зарядним', () => {
+    const ac: Station = { ...stationAt(1, 0, 22), ports: [{ type: 'type2', powerKw: 22, count: 2 }] };
+    expect(usableStationPowerKw(ac, car)).toBe(11);
+  });
+
+  it('не рахує порт, якого в авто немає', () => {
+    const mixed: Station = {
+      ...stationAt(1, 0, 150),
+      ports: [
+        { type: 'chademo', powerKw: 150, count: 1 },
+        { type: 'type2', powerKw: 22, count: 1 },
+      ],
+    };
+    expect(usableStationPowerKw(mixed, car)).toBe(11);
+  });
+
+  it('потужний Type 2 вважає постійним струмом', () => {
+    const dc: Station = { ...stationAt(1, 0, 120), ports: [{ type: 'type2', powerKw: 120, count: 4 }] };
+    expect(usableStationPowerKw(dc, car)).toBe(120);
+  });
+});
+
+describe('routeThroughStops', () => {
+  const req = request();
+  const draftStop = () => {
+    const points = straightRoute(400);
+    const cum = cumulativeEnergyKwh(points, vehicle, { temperatureC: 20 });
+    const sel = selectStops(projectStations([stationAt(1, 200)], points, 5), points, cum, req);
+    return trimStops(sel.stops, points, cum, req).stops;
+  };
+  const draft = (): RoutePlan => ({
+    waypoints: req.waypoints,
+    stops: draftStop(),
+    geometry: [],
+    totalDistanceKm: 400,
+    drivingDurationMin: 240,
+    chargingDurationMin: 30,
+    totalDurationMin: 270,
+    arrivalSocPct: 10,
+    totalEnergyKwh: 70,
+    cost: null,
+    tolls: { hasTolls: false, countries: [], tollDistanceKm: 0 },
+    unreachable: false,
+    warnings: [],
+    nearbyStations: [],
+  });
+  const base: RouteResult = {
+    points: straightRoute(400),
+    distanceKm: 400,
+    durationMin: 240,
+    hasToll: false,
+    tollDistanceKm: 0,
+    waypointDistancesKm: [0, 400],
+  };
+
+  it('бере кілометри й час зі справжнього маршруту через зарядку', async () => {
+    let asked = 0;
+    const provider: RoutingProvider = {
+      route: async (waypoints, opts) => {
+        asked = waypoints.length;
+        expect(opts?.stopIndexes).toEqual([1]);
+        return {
+          ...base,
+          points: straightRoute(410),
+          distanceKm: 410,
+          durationMin: 252,
+          waypointDistancesKm: [0, 205, 410],
+        };
+      },
+      routes: async () => [],
+    };
+    const out = await routeThroughStops(provider, draft(), base, req, false);
+    expect(asked).toBe(3);
+    expect(out.totalDistanceKm).toBe(410);
+    expect(out.drivingDurationMin).toBe(252);
+    expect(out.stops[0]?.distanceKm).toBe(205);
+    expect(out.linkPoints).toHaveLength(3);
+  });
+
+  it('лишає оцінку, якщо рушій відмовив', async () => {
+    const provider: RoutingProvider = {
+      route: async () => {
+        throw new Error('Valhalla 429');
+      },
+      routes: async () => [],
+    };
+    const d = draft();
+    expect(await routeThroughStops(provider, d, base, req, false)).toBe(d);
+  });
+});
+
+describe('midpointAlong', () => {
+  it('для двох точок дає середину, а не фініш', () => {
+    expect(midpointAlong([{ lat: 50, lon: 10 }, { lat: 52, lon: 10 }]).lat).toBeCloseTo(51, 3);
   });
 });

@@ -204,6 +204,8 @@ export interface RoutePlan {
    * заміни. Обмежені кількістю: уся вибірка може бути в тисячі точок.
    */
   nearbyStations: NearbyStation[];
+  /** Усі точки по порядку: задані користувачем і зарядки. Для посилань у навігатори. */
+  linkPoints?: Waypoint[];
 }
 
 export interface NearbyStation {

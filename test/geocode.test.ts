@@ -19,30 +19,41 @@ const photonDown: Fetcher = async (url) => {
 
 describe('пошук адрес', () => {
   it('бере Photon, поки той відповідає', async () => {
-    const r = await searchPlaces('Berlin', { lat: 50, lon: 14 }, async (url) => {
+    const r = await searchPlaces('Berlin', { lat: 50, lon: 14 }, { fetcher: async (url) => {
       expect(url).toContain('lat=50&lon=14');
       return json({
         features: [{ geometry: { coordinates: [13.4, 52.5] }, properties: { name: 'Berlin' } }],
       });
-    });
+    } });
     expect(r.source).toBe('photon');
     expect(r.places).toEqual([{ lat: 52.5, lon: 13.4, name: 'Berlin' }]);
   });
 
   it('переходить на запасний і повідомляє, чим відповів Photon', async () => {
-    const r = await searchPlaces('Берлін', null, photonDown);
+    const r = await searchPlaces('Берлін', null, { fetcher: photonDown });
     expect(r.source).toBe('open-meteo');
     expect(r.photonError).toBe('HTTP 403');
     expect(r.places[0]?.name).toBe('Берлін, Німеччина');
   });
 
   it('у запасному сортує за близькістю', async () => {
-    const r = await searchPlaces('Берлін', { lat: 44, lon: -71 }, photonDown);
+    const r = await searchPlaces('Берлін', { lat: 44, lon: -71 }, { fetcher: photonDown });
     expect(r.places[0]?.name).toContain('США');
   });
 
+  it('вулиці через Nominatim шукає лише після явного «Пошук»', async () => {
+    const down: Fetcher = async (url) =>
+      url.includes('nominatim')
+        ? json([{ lat: '50.1', lon: '30.2', display_name: 'вулиця Хрещатик' }])
+        : photonDown(url);
+    const typed = await searchPlaces('Хрещатик', null, { fetcher: down });
+    const submitted = await searchPlaces('Хрещатик', null, { submitted: true, fetcher: down });
+    expect(typed.source).toBe('open-meteo');
+    expect(submitted.places).toEqual([{ lat: 50.1, lon: 30.2, name: 'вулиця Хрещатик' }]);
+  });
+
   it('кидає помилку, коли не відповідає ніхто', async () => {
-    await expect(searchPlaces('Berlin', null, async () => json({}, 500))).rejects.toThrow();
+    await expect(searchPlaces('Berlin', null, { fetcher: async () => json({}, 500) })).rejects.toThrow();
   });
 
   it('називає точку з карти через запасний, а без нього повертає null', async () => {

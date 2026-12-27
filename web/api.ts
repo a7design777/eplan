@@ -141,9 +141,10 @@ export const api = {
   vehicles: () => request<Vehicle[]>('/vehicles'),
   networks: () => request<NetworkInfo[]>('/networks'),
 
-  geocode: (q: string, near?: LatLon | null) =>
+  geocode: (q: string, near?: LatLon | null, full = false) =>
     request<Waypoint[]>(
-      `/geocode?q=${encodeURIComponent(q)}` + (near ? `&lat=${near.lat}&lon=${near.lon}` : ''),
+      `/geocode?q=${encodeURIComponent(q)}` + (near ? `&lat=${near.lat}&lon=${near.lon}` : '') +
+        (full ? '&full=1' : ''),
     ),
 
   reverse: (lat: number, lon: number) => request<Waypoint>(`/reverse?lat=${lat}&lon=${lon}`),

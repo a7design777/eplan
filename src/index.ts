@@ -13,6 +13,7 @@ import { reverseName, searchPlaces } from './geocode/geocode';
 import { plan } from './routing/planner';
 import { planCacheKey, readPlanCache, writePlanCache } from './routing/plan-cache';
 import { ValhallaProvider } from './routing/valhalla';
+import { midpointAlong } from './lib/geo';
 import { temperatureAt } from './routing/weather';
 import { importStations } from './stations/import';
 import { stationsInBbox } from './stations/query';
@@ -99,13 +100,15 @@ api.get('/geocode', async (c) => {
   const lon = Math.round(Number(c.req.query('lon') ?? NaN));
   const near = Number.isFinite(lat) && Number.isFinite(lon) ? { lat, lon } : null;
 
-  const key = `geocode2:${q.toLowerCase()}${near ? `@${lat},${lon}` : ''}`;
+  // full — людина сама натиснула «Пошук», а не просто друкує.
+  const full = c.req.query('full') === '1';
+  const key = `geocode2:${full ? 'full:' : ''}${q.toLowerCase()}${near ? `@${lat},${lon}` : ''}`;
   const cached = await c.env.CACHE.get(key, 'json');
   if (cached) return c.json(cached);
 
   let result;
   try {
-    result = await searchPlaces(q, near);
+    result = await searchPlaces(q, near, { submitted: full });
   } catch (err) {
     console.error('Геокодування недоступне', err);
     return c.json({ error: 'Сервіс геокодування недоступний' }, 502);
@@ -118,7 +121,7 @@ api.get('/geocode', async (c) => {
   }
 
   // Запасні відповіді бідніші (лише міста) — не тримаємо їх довго.
-  const ttl = result.source === 'photon' ? 30 * 24 * 3600 : 3600;
+  const ttl = result.source !== 'open-meteo' ? 30 * 24 * 3600 : 3600;
   await c.env.CACHE.put(key, JSON.stringify(result.places), { expirationTtl: ttl });
   return c.json(result.places);
 });
@@ -189,7 +192,7 @@ api.get('/stations', async (c) => {
 /** Підставляє реальну температуру, якщо користувач не задав її вручну. */
 async function withLiveWeather(env: Env, req: PlanRequest): Promise<PlanRequest> {
   if (!req.filters.useLiveWeather) return req;
-  const mid = req.waypoints[Math.floor(req.waypoints.length / 2)]!;
+  const mid = midpointAlong(req.waypoints);
   const live = await temperatureAt(env, mid);
   if (live !== null) req.filters.temperatureC = live;
   return req;

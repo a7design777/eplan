@@ -11,6 +11,7 @@ import { haversineKm } from '../lib/geo';
  */
 const PHOTON = 'https://photon.komoot.io';
 const OPEN_METEO = 'https://geocoding-api.open-meteo.com/v1/search';
+const NOMINATIM_SEARCH = 'https://nominatim.openstreetmap.org/search';
 const NOMINATIM_REVERSE = 'https://nominatim.openstreetmap.org/reverse';
 
 const HEADERS = { 'User-Agent': 'eplan/1.0 (+https://e.car-ua.com)' };
@@ -19,9 +20,15 @@ const TIMEOUT_MS = 6000;
 
 export type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 
+export interface SearchOptions {
+  /** Явний пошук, а не підказки під час набору: тільки тоді можна йти в Nominatim. */
+  submitted?: boolean;
+  fetcher?: Fetcher;
+}
+
 export interface SearchResult {
   places: Waypoint[];
-  source: 'photon' | 'open-meteo';
+  source: 'photon' | 'nominatim' | 'open-meteo';
   /** Чим відповів Photon, якщо довелось брати запасний: без цього причину не з'ясувати. */
   photonError?: string;
 }
@@ -85,16 +92,40 @@ async function openMeteoSearch(
   return places.slice(0, LIMIT);
 }
 
+async function nominatimSearch(
+  fetcher: Fetcher,
+  q: string,
+  near: LatLon | null,
+): Promise<Waypoint[]> {
+  // viewbox без bounded — лише перевага тому, що поруч, а не обмеження.
+  const bias = near
+    ? `&viewbox=${near.lon - 2},${near.lat + 2},${near.lon + 2},${near.lat - 2}`
+    : '';
+  const data = await getJson<{ lat: string; lon: string; display_name: string }[]>(
+    fetcher,
+    `${NOMINATIM_SEARCH}?q=${encodeURIComponent(q)}&format=jsonv2&limit=${LIMIT}&accept-language=uk${bias}`,
+  );
+  return data.map((r) => ({ lat: Number(r.lat), lon: Number(r.lon), name: r.display_name }));
+}
+
 /** Кидає помилку лише тоді, коли не відповіли обидва сервіси. */
 export async function searchPlaces(
   q: string,
   near: LatLon | null,
-  fetcher: Fetcher = (url, init) => fetch(url, init),
+  { submitted = false, fetcher = (url, init) => fetch(url, init) }: SearchOptions = {},
 ): Promise<SearchResult> {
   try {
     return { places: await photonSearch(fetcher, q, near), source: 'photon' };
   } catch (err) {
     const photonError = (err as Error).message;
+    if (submitted) {
+      try {
+        const places = await nominatimSearch(fetcher, q, near);
+        if (places.length > 0) return { places, source: 'nominatim', photonError };
+      } catch {
+        // Лишається пошук по містах.
+      }
+    }
     return {
       places: await openMeteoSearch(fetcher, q, near),
       source: 'open-meteo',

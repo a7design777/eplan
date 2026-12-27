@@ -304,3 +304,20 @@ function nearestOnSegments(
   // помилку в кілька кілометрів.
   return { distanceKm: best, index: bestIndex, t: bestT };
 }
+
+/** Точка на половині шляху по ламаній через задані точки. */
+export function midpointAlong(points: LatLon[]): LatLon {
+  const legs = points.slice(1).map((p, i) => haversineKm(points[i]!, p));
+  let left = legs.reduce((s, x) => s + x, 0) / 2;
+  for (let i = 0; i < legs.length; i++) {
+    const len = legs[i]!;
+    if (left <= len && len > 0) {
+      const a = points[i]!;
+      const b = points[i + 1]!;
+      const t = left / len;
+      return { lat: a.lat + (b.lat - a.lat) * t, lon: a.lon + (b.lon - a.lon) * t };
+    }
+    left -= len;
+  }
+  return points[0]!;
+}

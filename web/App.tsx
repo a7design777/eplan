@@ -66,6 +66,9 @@ const DEFAULT_FILTERS: PlanFilters = {
   temperatureC: 15,
 };
 
+const pointsKey = (points: Waypoint[]): string =>
+  points.map((p) => `${p.lat.toFixed(5)},${p.lon.toFixed(5)}`).join('|');
+
 export function App() {
   // Локальні налаштування читаємо синхронно, ще до першого рендера: інакше
   // обране авто на мить блимне дефолтним, поки їде запит за серверними.
@@ -83,7 +86,7 @@ export function App() {
     ...(local?.filters ?? {}),
   });
 
-  const [result, setResult] = useState<PlanResponse | null>(null);
+  const [planned, setPlanned] = useState<{ key: string; data: PlanResponse } | null>(null);
   const [variant, setVariant] = useState<string>('primary');
 
   const [pickMode, setPickMode] = useState(false);
@@ -133,8 +136,22 @@ export function App() {
   // Маршрут із посилання. Читаємо один раз: далі стан живе своїм життям.
   const shared = useMemo(() => decodeRouteLink(), []);
 
+  /**
+   * Налаштування, взяті з чужого посилання чи збереженого маршруту. Поки людина
+   * їх не міняє, вони не стають її власними.
+   */
+  const borrowedRef = useRef<{ json: string; seen: boolean } | null>(null);
+  /** Налаштування акаунту не мають перебити щойно відкрите посилання. */
+  const keepSharedRef = useRef(shared !== null);
+
   useEffect(() => {
     if (!shared) return;
+    borrowedRef.current = { seen: false, json: JSON.stringify({
+      vehicle: shared.vehicle,
+      startSocPct: shared.startSocPct,
+      targetSocPct: shared.targetSocPct,
+      filters: { ...DEFAULT_FILTERS, ...shared.filters },
+    }) };
     setSlots(shared.waypoints);
     setVehicle(shared.vehicle);
     setStartSocPct(shared.startSocPct);
@@ -169,6 +186,10 @@ export function App() {
       .prefs()
       .then((p) => {
         if (cancelled || !p) return;
+        if (keepSharedRef.current) {
+          keepSharedRef.current = false;
+          return;
+        }
         // Налаштування акаунту головніші за локальні: користувач міг зайти
         // з іншого пристрою, і саме акаунт має бути джерелом правди.
         if (p.vehicle) setVehicle(p.vehicle);
@@ -193,6 +214,13 @@ export function App() {
   useEffect(() => {
     if (!hydratedRef.current || !vehicle) return;
     const prefs = { vehicle, startSocPct, targetSocPct, filters };
+    const borrowed = borrowedRef.current;
+    if (borrowed?.json === JSON.stringify(prefs)) {
+      borrowed.seen = true;
+      return;
+    }
+    // Людина щось змінила — тепер це вже її вибір.
+    if (borrowed?.seen) borrowedRef.current = null;
     saveLocalPrefs(prefs);
 
     if (!user) return;
@@ -217,6 +245,9 @@ export function App() {
   useEffect(refreshSaved, [refreshSaved]);
 
   const waypoints = useMemo(() => slots.filter((s): s is Waypoint => s !== null), [slots]);
+
+  // Розрахунок показуємо лише для тих точок, для яких його зроблено.
+  const result = planned && planned.key === pointsKey(waypoints) ? planned.data : null;
 
   // Адреси спершу шукаємо біля вже заданої точки, інакше — біля того, що на екрані.
   // Дрібний масштаб не говорить, де людина, тому тоді без підказки.
@@ -364,11 +395,11 @@ export function App() {
     setError(null);
     try {
       const res = await api.planWithProgress(req, setStage);
-      setResult(res);
+      setPlanned({ key: pointsKey(req.waypoints), data: res });
       setVariant('primary');
     } catch (e) {
       setError((e as Error).message);
-      setResult(null);
+      setPlanned(null);
       setSheet('half');
     } finally {
       setPlanning(false);
@@ -421,12 +452,20 @@ export function App() {
   const openSaved = async (id: string) => {
     try {
       const row = await api.savedRoute(id);
+      const restored = { ...DEFAULT_FILTERS, ...row.request.filters };
+      borrowedRef.current = { seen: false, json: JSON.stringify({
+        vehicle: row.request.vehicle,
+        startSocPct: row.request.startSocPct,
+        targetSocPct: row.request.targetSocPct,
+        filters: restored,
+      }) };
+      setForcedStationIds(row.request.forcedStationIds ?? []);
       setSlots(row.request.waypoints);
       setVehicle(row.request.vehicle);
       setStartSocPct(row.request.startSocPct);
       setTargetSocPct(row.request.targetSocPct);
-      setFilters(row.request.filters);
-      setResult(row.plan);
+      setFilters(restored);
+      setPlanned(row.plan ? { key: pointsKey(row.request.waypoints), data: row.plan } : null);
       setVariant('primary');
       setSheet('peek');
     } catch (e) {
@@ -692,7 +731,7 @@ export function App() {
             </div>
           )}
 
-          {shownPlan && <PlanSummary plan={shownPlan} />}
+          {shownPlan && <PlanSummary plan={shownPlan} temperatureC={result?.temperatureC} />}
 
           {shownPlan && (
             <div className="row">
