@@ -129,6 +129,11 @@ export function MapView({
   const renderRef = useRef<() => void>(() => {});
   /** Який маршрут камера вже показала — щоб не смикати її на кожен перемальовок. */
   const fittedKeyRef = useRef('');
+  /** Повторити останнє вписування маршруту — коли мапа міняє розмір. */
+  const refitRef = useRef<() => void>(() => {});
+  const userMovedRef = useRef(false);
+  /** Точку поставили чи перетягнули пальцем — вона вже на екрані, камеру не чіпаємо. */
+  const keepCameraRef = useRef(false);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -164,6 +169,7 @@ export function MapView({
       // зроблений щоб її просто роздивитись, псував би маршрут.
       if (!handlersRef.current.pickMode) return;
       // Кліки по маркерах сюди не доходять — maplibre зупиняє їх на елементі маркера.
+      keepCameraRef.current = true;
       handlersRef.current.onPickPoint(e.lngLat.lat, e.lngLat.lng);
     };
     map.on('click', onClick);
@@ -178,10 +184,16 @@ export function MapView({
       });
     };
     map.on('moveend', onMoveEnd);
+    map.on('movestart', (e) => {
+      if (e.originalEvent) userMovedRef.current = true;
+    });
 
     // Контейнер міняє розмір разом із сайдбаром і при повороті екрана,
     // а maplibre сам за цим не стежить.
-    const observer = new ResizeObserver(() => map.resize());
+    const observer = new ResizeObserver(() => {
+      map.resize();
+      if (!userMovedRef.current) refitRef.current();
+    });
     observer.observe(container);
 
     return () => {
@@ -241,6 +253,7 @@ export function MapView({
         );
         marker.on('dragend', () => {
           const { lat, lng } = marker.getLngLat();
+          keepCameraRef.current = true;
           handlersRef.current.onMovePoint(i, lat, lng);
         });
         markersRef.current.push(marker);
@@ -274,13 +287,31 @@ export function MapView({
 
       if (fitKey && fitKey !== fittedKeyRef.current) {
         fittedKeyRef.current = fitKey;
+        const keepCamera = keepCameraRef.current;
+        keepCameraRef.current = false;
         if (coordinates.length > 1) {
           const bounds = coordinates.reduce(
             (b, c) => b.extend(c),
             new maplibregl.LngLatBounds(coordinates[0], coordinates[0]),
           );
-          map.fitBounds(bounds, { padding: 60, duration: 0 });
-        } else if (waypoints.length > 0) {
+          refitRef.current = () => map.fitBounds(bounds, { padding: fitPadding(map), duration: 0 });
+          userMovedRef.current = false;
+          // Панель могла щойно змінити висоту, а ResizeObserver ще не спрацював.
+          map.resize();
+          refitRef.current();
+        } else if (!keepCamera && waypoints.length > 1) {
+          // Обидві точки на екрані: інакше після вибору фінішу мапа лишалась на старті.
+          const bounds = waypoints.reduce(
+            (b, w) => b.extend([w.lon, w.lat]),
+            new maplibregl.LngLatBounds(),
+          );
+          refitRef.current = () =>
+            map.fitBounds(bounds, { padding: fitPadding(map), maxZoom: 9, duration: 0 });
+          userMovedRef.current = false;
+          map.resize();
+          refitRef.current();
+        } else if (!keepCamera && waypoints.length > 0) {
+          refitRef.current = () => {};
           map.jumpTo({ center: [waypoints[0]!.lon, waypoints[0]!.lat], zoom: 9 });
         }
       }
@@ -478,6 +509,26 @@ export function MapView({
       </div>
     </>
   );
+}
+
+/**
+ * Відступи для fitBounds. На телефоні кнопки лежать поверх верху мапи, тож
+ * маршрут треба вписувати нижче за них, інакше A чи B ховаються під ними.
+ */
+function fitPadding(map: MlMap): maplibregl.PaddingOptions {
+  const { clientWidth, clientHeight } = map.getContainer();
+  if (!window.matchMedia('(max-width: 900px)').matches) {
+    const p = Math.min(60, clientWidth / 5, clientHeight / 5);
+    return { top: p, right: p, bottom: p, left: p };
+  }
+  const toggles = document.querySelector('.map-toggles')?.getBoundingClientRect().bottom ?? 60;
+  return {
+    top: Math.min(toggles + 24, clientHeight * 0.3),
+    right: 36,
+    // Знизу — кнопка стилю, масштаб і заокруглений край панелі.
+    bottom: Math.min(80, clientHeight * 0.2),
+    left: 36,
+  };
 }
 
 function addMarker(
