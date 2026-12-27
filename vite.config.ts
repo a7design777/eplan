@@ -4,22 +4,24 @@ import { execSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { formatVersion } from './web/lib/version.ts';
 
 const require = createRequire(import.meta.url);
-const { version } = require('./package.json') as { version: string };
 
 /**
- * Хеш коміту в білді — щоб на очі бачити, яка саме версія зараз на проді,
- * а не гадати, чи задеплоївся останній коміт. `npm run dev` цього не показує:
- * там немає окремого білд-кроку, версія бере лише з package.json.
+ * Версія та хеш коміту в білді — щоб на очі бачити, що саме зараз на проді,
+ * а не гадати, чи задеплоївся останній коміт.
  */
-function commitHash(): string {
+function commitInfo(): { version: string; hash: string } {
   try {
-    return execSync('git rev-parse --short HEAD').toString().trim();
+    const [hash = '', seconds = ''] = execSync('git log -1 --format=%h,%ct').toString().trim().split(',');
+    return { version: formatVersion(new Date(Number(seconds) * 1000)), hash };
   } catch {
-    return 'unknown';
+    return { version: 'dev', hash: 'unknown' };
   }
 }
+
+const commit = commitInfo();
 
 /**
  * Кладе воркер MapLibre поруч зі зібраним бандлом.
@@ -53,8 +55,8 @@ function maplibreWorker(): Plugin {
 export default defineConfig({
   plugins: [react(), maplibreWorker()],
   define: {
-    __APP_VERSION__: JSON.stringify(version),
-    __COMMIT_HASH__: JSON.stringify(commitHash()),
+    __APP_VERSION__: JSON.stringify(commit.version),
+    __COMMIT_HASH__: JSON.stringify(commit.hash),
   },
   build: {
     // Worker роздає зібраний фронтенд через binding ASSETS, див. wrangler.jsonc.

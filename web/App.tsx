@@ -527,7 +527,7 @@ export function App() {
           <div className="brand">
             <span>⚡</span> eplan
             <span className="version" title={`Коміт ${__COMMIT_HASH__}`}>
-              v{__APP_VERSION__}+{__COMMIT_HASH__}
+              v{__APP_VERSION__}
             </span>
           </div>
           {user ? (
