@@ -9,7 +9,7 @@ import {
 } from './api';
 import { MapView } from './components/MapView';
 import { WaypointInput } from './components/WaypointInput';
-import { PlanSummary } from './components/PlanSummary';
+import { PlanSummary, fmtDuration } from './components/PlanSummary';
 import { Filters } from './components/Filters';
 import { VehiclePicker } from './components/VehiclePicker';
 import { AuthDialog } from './components/AuthDialog';
@@ -40,6 +40,15 @@ const STAGE_LABELS: Record<PlanStage, string> = {
   tollFree: 'Шукаю обхід платних…',
   cached: 'Готую збережений розрахунок…',
 };
+
+/** Авто, з яким рахуємо, поки користувач не обрав інше. */
+const DEFAULT_VEHICLE_ID = 'tesla-model-s-70d-2015';
+
+/**
+ * Висота нижньої панелі на телефоні: смужка з кнопкою, половина екрана або
+ * майже весь екран. На широких екранах панель бічна і це значення ні на що не впливає.
+ */
+type SheetState = 'peek' | 'half' | 'full';
 
 const DEFAULT_FILTERS: PlanFilters = {
   connectors: [],
@@ -76,8 +85,11 @@ export function App() {
   const [variant, setVariant] = useState<string>('primary');
 
   const [pickMode, setPickMode] = useState(false);
-  /** Мобільний вигляд: мапа на весь екран замість половини під панеллю з підсумком. */
-  const [mapFullscreen, setMapFullscreen] = useState(false);
+  const [sheet, setSheet] = useState<SheetState>('half');
+  const dragStartY = useRef<number | null>(null);
+  /** Жест уже змінив висоту — клік, що прилетить слідом, треба пропустити. */
+  const draggedRef = useRef(false);
+  const errorRef = useRef<HTMLDivElement>(null);
   /** Станції, які користувач сам призначив зупинками на мапі. */
   const [forcedStationIds, setForcedStationIds] = useState<number[]>([]);
   const [selectedStation, setSelectedStation] = useState<Station | null>(null);
@@ -125,7 +137,7 @@ export function App() {
   useEffect(() => {
     api.vehicles().then((list) => {
       setVehicles(list);
-      setVehicle((cur) => cur ?? list[0] ?? null);
+      setVehicle((cur) => cur ?? list.find((v) => v.id === DEFAULT_VEHICLE_ID) ?? list[0] ?? null);
     }).catch((e: Error) => setError(e.message));
 
     api.networks().then(setNetworks).catch(() => setNetworks([]));
@@ -328,6 +340,8 @@ export function App() {
     const req = buildRequest();
     if (!req) return;
     setPlanning(true);
+    // Звільняємо мапу одразу: там з'явиться маршрут, а етапи видно й на кнопці смужки.
+    setSheet('peek');
     setStage(null);
     setError(null);
     try {
@@ -337,6 +351,7 @@ export function App() {
     } catch (e) {
       setError((e as Error).message);
       setResult(null);
+      setSheet('half');
     } finally {
       setPlanning(false);
       setStage(null);
@@ -395,6 +410,7 @@ export function App() {
       setFilters(row.request.filters);
       setResult(row.plan);
       setVariant('primary');
+      setSheet('peek');
     } catch (e) {
       setError((e as Error).message);
     }
@@ -417,9 +433,88 @@ export function App() {
   const shownPlan =
     variants.find((v) => v.id === variant)?.plan ?? result?.primary ?? null;
 
+  // Банер помилки стоїть під кнопкою, тобто поза видимою частиною панелі.
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ block: 'center' });
+  }, [error]);
+
+  const startName = slots[0]?.name?.split(',')[0];
+  const endName = slots[slots.length - 1]?.name?.split(',')[0];
+
+  const planButtonContent = (idleLabel: string) =>
+    planning ? (
+      <>
+        <span className="spinner" />
+        <span className="stage-label">{STAGE_LABELS[stage ?? 'route']}</span>
+      </>
+    ) : (
+      idleLabel
+    );
+
   return (
-    <div className={`app${mapFullscreen ? ' map-fullscreen' : ''}`}>
+    <div className={`app sheet-${sheet}`}>
       <aside className="sidebar">
+        <div
+          className="sheet-bar"
+          onPointerDown={(e) => {
+            dragStartY.current = e.clientY;
+            draggedRef.current = false;
+          }}
+          onPointerMove={(e) => {
+            // Захоплюємо вказівник лише коли це вже жест: інакше звичайний клік
+            // по кнопці всередині смужки до неї не дійде.
+            const start = dragStartY.current;
+            if (start !== null && Math.abs(e.clientY - start) > 10) {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }
+          }}
+          onPointerUp={(e) => {
+            const start = dragStartY.current;
+            dragStartY.current = null;
+            if (start === null) return;
+            const dy = e.clientY - start;
+            if (Math.abs(dy) < 30) return;
+            draggedRef.current = true;
+            if (dy < 0) setSheet(sheet === 'peek' ? 'half' : 'full');
+            else setSheet(sheet === 'full' ? 'half' : 'peek');
+          }}
+          onPointerCancel={() => {
+            dragStartY.current = null;
+          }}
+          onClickCapture={(e) => {
+            if (!draggedRef.current) return;
+            draggedRef.current = false;
+            e.stopPropagation();
+          }}
+        >
+          <button
+            type="button"
+            className="sheet-handle"
+            aria-label={sheet === 'peek' ? 'Розгорнути панель' : 'Згорнути панель'}
+            aria-expanded={sheet !== 'peek'}
+            onClick={() => setSheet(sheet === 'peek' ? 'half' : 'peek')}
+          />
+          <div className="sheet-row">
+            <button type="button" className="sheet-info" onClick={() => setSheet('half')}>
+              <strong>
+                {shownPlan
+                  ? `${fmtDuration(shownPlan.totalDurationMin)} · ${Math.round(shownPlan.totalDistanceKm)} км`
+                  : startName || endName
+                    ? `${startName ?? '…'} → ${endName ?? '…'}`
+                    : 'Маршрут'}
+              </strong>
+              <span className="muted">
+                {shownPlan
+                  ? `Зупинок: ${shownPlan.stops.length} · деталі ▴`
+                  : 'Адреси та налаштування ▴'}
+              </span>
+            </button>
+            <button type="button" className="btn btn-primary" disabled={!canPlan} onClick={runPlan}>
+              {planButtonContent('Прокласти')}
+            </button>
+          </div>
+        </div>
+
         <div className="topbar">
           <div className="brand">
             <span>⚡</span> eplan
@@ -449,7 +544,13 @@ export function App() {
           )}
         </div>
 
-        <div className="sidebar-scroll">
+        <div
+          className="sidebar-scroll"
+          onFocus={(e) => {
+            // Клавіатура забирає пів екрана — поле з підказками має бути зверху.
+            if (e.target.matches('input[type="text"], input[type="number"]')) setSheet('full');
+          }}
+        >
           <div className="section">
             <h2>Маршрут</h2>
             {slots.map((slot, i) => (
@@ -462,9 +563,13 @@ export function App() {
                   placeholder={
                     i === 0 ? 'Звідки' : i === slots.length - 1 ? 'Куди' : 'Проміжна точка'
                   }
-                  onChange={(w) =>
-                    setSlots((prev) => prev.map((s, idx) => (idx === i ? w : s)))
-                  }
+                  onChange={(w) => {
+                    setSlots((prev) => prev.map((s, idx) => (idx === i ? w : s)));
+                    if (w) {
+                      (document.activeElement as HTMLElement | null)?.blur();
+                      setSheet('half');
+                    }
+                  }}
                 />
                 {i === 0 && (
                   <button
@@ -540,18 +645,15 @@ export function App() {
             />
           )}
 
-          <button className="btn btn-primary btn-block" disabled={!canPlan} onClick={runPlan}>
-            {planning ? (
-              <>
-                <span className="spinner" />
-                <span className="stage-label">{STAGE_LABELS[stage ?? 'route']}</span>
-              </>
-            ) : (
-              'Прокласти маршрут'
-            )}
+          <button className="btn btn-primary btn-block plan-button" disabled={!canPlan} onClick={runPlan}>
+            {planButtonContent('Прокласти маршрут')}
           </button>
 
-          {error && <div className="banner banner-error">{error}</div>}
+          {error && (
+            <div className="banner banner-error" ref={errorRef}>
+              {error}
+            </div>
+          )}
 
           {variants.length > 1 && (
             <div className="tabs">
@@ -653,18 +755,13 @@ export function App() {
         )}
 
         <div className="map-toggles">
-          {shownPlan && (
-            <button
-              className={`map-toggle map-fullscreen-toggle${mapFullscreen ? ' on' : ''}`}
-              onClick={() => setMapFullscreen((v) => !v)}
-              title="Мапа на весь екран"
-            >
-              {mapFullscreen ? '✕ Закрити' : '⛶ На весь екран'}
-            </button>
-          )}
           <button
             className={`map-toggle${pickMode ? ' on' : ''}`}
-            onClick={() => setPickMode((v) => !v)}
+            onClick={() => {
+              // Ставити точки зручно лише на великій мапі.
+              if (!pickMode) setSheet('peek');
+              setPickMode(!pickMode);
+            }}
           >
             {pickMode ? '✓ Ставлю точки' : '＋ Точка на мапі'}
           </button>

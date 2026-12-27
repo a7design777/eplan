@@ -2,7 +2,7 @@ import type { LatLon, RoutePlan } from '../../src/types';
 import { googleMapsPointLink, googleMapsRouteLinks, wazeLegs, wazeLink } from '../lib/links';
 import { paymentHint, priceLabel } from '../lib/payment';
 
-const fmtDuration = (min: number): string => {
+export const fmtDuration = (min: number): string => {
   const h = Math.floor(min / 60);
   const m = Math.round(min % 60);
   return h > 0 ? `${h} год ${m} хв` : `${m} хв`;
