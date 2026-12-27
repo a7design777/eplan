@@ -129,8 +129,9 @@ summary {
   text-overflow: ellipsis;
 }
 
-/* Смужка нижньої панелі є тільки на телефоні. */
-.sheet-bar {
+/* Смужка нижньої панелі й кнопка «Згорнути» є тільки на телефоні. */
+.sheet-bar,
+.btn.sheet-collapse {
   display: none;
 }
 
@@ -172,6 +173,16 @@ summary {
     display: none;
   }
 
+  .btn.sheet-collapse {
+    display: inline-flex;
+  }
+  /* Ім'я з пошти не має виштовхувати кнопки з рядка. */
+  .topbar > .muted {
+    max-width: 90px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .sheet-bar {
     display: block;
     touch-action: none;
