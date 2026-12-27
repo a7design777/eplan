@@ -2,16 +2,18 @@ import type {
   ChargeStop,
   LatLon,
   ChargingStrategy,
+  ConnectorType,
   Env,
   PlanRequest,
   RoutePlan,
   RoutePoint,
   Station,
   Vehicle,
+  Waypoint,
 } from '../types';
 import { buildSegmentIndex, distanceToIndexedLine, haversineKm, simplifyLine } from '../lib/geo';
 import { stationsAlongRoute } from '../stations/query';
-import { chargeTime, requiredSocPct } from './charge-curve';
+import { chargeTime, requiredSocPct, usableStationPowerKw } from './charge-curve';
 import { stopCost, tripCost } from './pricing';
 import { cumulativeEnergyKwh, energyAtDistanceKwh } from './consumption';
 import type { RouteResult, RoutingProvider } from './provider';
@@ -147,6 +149,7 @@ function score(
   preferredNetworkIds: number[],
   nowSec: number,
   vehicle: Vehicle,
+  connectors: ConnectorType[],
 ): number {
   const span = Math.max(1, windowEndKm - windowStartKm);
   const detourPenalty = c.detourKm / 5;
@@ -157,7 +160,7 @@ function score(
    * Без цього планувальник спокійно ставив зупинку на 11 кВт біля дороги
    * і планував там майже п'ять годин, бо вона просто трапилась ближче.
    */
-  const effectivePowerKw = Math.max(1, Math.min(c.station.maxPowerKw, vehicle.maxDcPowerKw));
+  const effectivePowerKw = Math.max(1, usableStationPowerKw(c.station, vehicle, connectors));
   const referenceKwh = vehicle.batteryKwh * 0.3;
   const chargeHours = referenceKwh / effectivePowerKw;
   const timePenalty = chargeHours * 1.2;
@@ -305,7 +308,7 @@ export function selectStops(
     let best = inWindow[0]!;
     let bestScore = -Infinity;
     for (const c of inWindow) {
-      const s = score(c, atKm, maxReachKm, params, filters.preferredNetworkIds, nowSec, vehicle);
+      const s = score(c, atKm, maxReachKm, params, filters.preferredNetworkIds, nowSec, vehicle, filters.connectors);
       if (s > bestScore) {
         bestScore = s;
         best = c;
@@ -399,7 +402,7 @@ export function trimStops(
     const ceiling = next ? Math.max(params.chargeCeilingPct, targetSoc) : 100;
     targetSoc = Math.min(ceiling, Math.max(targetSoc, arrivalSocPct));
 
-    const stationPowerKw = cur.candidate.station.maxPowerKw;
+    const stationPowerKw = usableStationPowerKw(cur.candidate.station, vehicle, filters.connectors);
     const result = chargeTime(
       vehicle,
       arrivalSocPct,
@@ -532,6 +535,121 @@ export async function planForRoute(
   };
 }
 
+/** Рушій не приймає більше точок в одному запиті. */
+const MAX_ROUTE_LOCATIONS = 20;
+
+/**
+ * Перепрокладає маршрут через самі зарядки і перераховує час, кілометри й заряд.
+ *
+ * Перший прохід лише обирає станції, вважаючи заїзд прямою лінією туди й назад.
+ * Справжній з'їзд із траси довший, і без цього кроку ні лінія на мапі, ні час
+ * його не бачили. Якщо рушій відмовив — лишаємо попередню оцінку.
+ */
+export async function routeThroughStops(
+  provider: RoutingProvider,
+  draft: RoutePlan,
+  route: RouteResult,
+  req: PlanRequest,
+  excludeTolls: boolean,
+): Promise<RoutePlan> {
+  if (draft.stops.length === 0 || draft.unreachable) return draft;
+
+  // Зарядка, що проєктується на самий фініш, усе одно має бути перед ним.
+  const lastKm = route.waypointDistancesKm[req.waypoints.length - 1] ?? route.distanceKm;
+  const via = [
+    ...req.waypoints.map((point, i) => ({
+      point,
+      km: route.waypointDistancesKm[i] ?? 0,
+      stop: null as ChargeStop | null,
+    })),
+    ...draft.stops.map((stop) => ({
+      point: { lat: stop.station.lat, lon: stop.station.lon, name: stop.station.name } as Waypoint,
+      km: Math.min(stop.distanceKm, lastKm - 0.001),
+      stop: stop as ChargeStop | null,
+    })),
+  ].sort((a, b) => a.km - b.km);
+  if (via.length > MAX_ROUTE_LOCATIONS) return draft;
+
+  let real: RouteResult;
+  try {
+    real = await provider.route(
+      via.map((v) => v.point),
+      {
+        excludeTolls,
+        elevationIntervalM: ELEVATION_INTERVAL_M,
+        stopIndexes: via.flatMap((v, i) => (v.stop ? [i] : [])),
+      },
+    );
+  } catch {
+    return draft;
+  }
+
+  const points = real.points;
+  const cumulative = cumulativeEnergyKwh(points, req.vehicle, {
+    temperatureC: req.filters.temperatureC,
+  });
+  const selected: SelectedStop[] = via.flatMap((v, i) =>
+    v.stop
+      ? [
+          {
+            candidate: {
+              station: v.stop.station,
+              distanceKm: real.waypointDistancesKm[i] ?? v.km,
+              detourKm: 0,
+            },
+            arrivalSocPct: v.stop.arrivalSocPct,
+          },
+        ]
+      : [],
+  );
+  const trimmed = trimStops(selected, points, cumulative, req);
+  // Об'їзд уже входить у маршрут, а на картці зупинки лишаємо його довідково.
+  const stops = trimmed.stops.map((s, i) => ({
+    ...s,
+    detourKm: draft.stops[i]?.detourKm ?? 0,
+  }));
+
+  const warnings = [...trimmed.warnings];
+  for (const s of stops) {
+    if (s.arrivalSocPct < req.filters.reserveSocPct - 1) {
+      warnings.push(
+        `Заїзд на «${s.station.name}» довший, ніж очікувалось: приїдете з ${Math.round(s.arrivalSocPct)} %.`,
+      );
+    }
+  }
+
+  const nearby = projectStations(
+    draft.nearbyStations.map((n) => n.station),
+    points,
+    Math.max(req.filters.maxDetourKm, NEARBY_CORRIDOR_KM),
+  ).map((c) => ({
+    station: c.station,
+    distanceKm: round1(c.distanceKm),
+    detourKm: round1(c.detourKm),
+  }));
+
+  const chargingDurationMin = stops.reduce((s, x) => s + x.totalStopMin, 0);
+  return {
+    ...draft,
+    stops,
+    nearbyStations: nearby,
+    linkPoints: via.map((v) => v.point),
+    geometry: simplifyLine(
+      points.map((p) => [p.lon, p.lat] as [number, number]),
+      0.03,
+    ),
+    totalDistanceKm: round1(real.distanceKm),
+    drivingDurationMin: Math.round(real.durationMin),
+    chargingDurationMin,
+    totalDurationMin: Math.round(real.durationMin) + chargingDurationMin,
+    arrivalSocPct: trimmed.arrivalSocPct,
+    totalEnergyKwh: round1(cumulative[cumulative.length - 1] ?? 0),
+    cost: tripCost(stops.map((s) => s.cost)),
+    tolls: { hasTolls: real.hasToll, countries: [], tollDistanceKm: round1(real.tollDistanceKm) },
+    warnings,
+  };
+}
+
 /** Скільки альтернативних варіантів проїзду просити в рушія. */
 const ALTERNATE_ROUTES = 2;
 
@@ -584,12 +702,14 @@ export async function plan(
   if (!mainRoute) throw new Error('Не вдалося прокласти маршрут');
 
   onProgress('stations');
-  const primary = await planForRoute(env, mainRoute, req);
+  const planThrough = async (route: RouteResult, excludeTolls: boolean) =>
+    routeThroughStops(provider, await planForRoute(env, route, req), route, req, excludeTolls);
+  const primary = await planThrough(mainRoute, req.filters.avoidTolls);
 
   const alternatives: RoutePlan[] = [];
   if (alternateRoutes.length > 0) onProgress('alternatives');
   for (const r of alternateRoutes) {
-    alternatives.push(await planForRoute(env, r, req));
+    alternatives.push(await planThrough(r, req.filters.avoidTolls));
   }
 
   // Обхід платних рахуємо лише коли є що обходити і користувач ще не попросив обхід.
@@ -603,7 +723,7 @@ export async function plan(
       excludeTolls: true,
       elevationIntervalM: ELEVATION_INTERVAL_M,
     });
-    const tollFree = await planForRoute(env, freeRoute, req);
+    const tollFree = await planThrough(freeRoute, true);
     return { primary, tollFree, alternatives };
   } catch {
     // Без платних доріг маршрут може не існувати — це нормально.

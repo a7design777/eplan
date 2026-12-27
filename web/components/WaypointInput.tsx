@@ -15,6 +15,8 @@ export function WaypointInput({ value, placeholder, near, onChange }: Props) {
   const [query, setQuery] = useState(value?.name ?? '');
   const [options, setOptions] = useState<Waypoint[]>([]);
   const [open, setOpen] = useState(false);
+  /** Запит, на який уже є відповідь: раніше «нічого не знайдено» казати рано. */
+  const [answered, setAnswered] = useState('');
   const [loading, setLoading] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
   const pickedRef = useRef(value?.name ?? '');
@@ -41,6 +43,7 @@ export function WaypointInput({ value, placeholder, near, onChange }: Props) {
         const results = await api.geocode(query, nearRef.current);
         if (!cancelled) {
           setOptions(results);
+          setAnswered(query);
           setOpen(true);
         }
       } catch {
@@ -64,6 +67,22 @@ export function WaypointInput({ value, placeholder, near, onChange }: Props) {
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
+  /** Повний пошук (з вулицями) — лише на явну дію, не під час набору. */
+  const submit = async () => {
+    const q = query.trim();
+    if (q.length < 3) return;
+    setLoading(true);
+    try {
+      setOptions(await api.geocode(q, nearRef.current, true));
+      setAnswered(query);
+      setOpen(true);
+    } catch {
+      setOptions([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const pick = (w: Waypoint) => {
     pickedRef.current = w.name ?? '';
     setQuery(w.name ?? '');
@@ -76,16 +95,20 @@ export function WaypointInput({ value, placeholder, near, onChange }: Props) {
     <div className="suggest" ref={boxRef}>
       <input
         type="text"
+        enterKeyHint="search"
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') void submit();
+        }}
         value={query}
         placeholder={placeholder}
         onChange={(e) => {
           setQuery(e.target.value);
           if (e.target.value.trim() === '') onChange(null);
         }}
-        onFocus={() => options.length > 0 && setOpen(true)}
+        onFocus={() => setOpen(true)}
         aria-label={placeholder}
       />
-      {open && options.length > 0 && (
+      {open && !loading && answered === query && query !== pickedRef.current && (
         <ul className="suggest-list">
           {options.map((o, i) => (
             <li key={`${o.lat},${o.lon},${i}`}>
@@ -94,6 +117,11 @@ export function WaypointInput({ value, placeholder, near, onChange }: Props) {
               </button>
             </li>
           ))}
+          <li>
+            <button type="button" onClick={() => void submit()}>
+              🔎 {options.length === 0 ? 'Нічого не знайдено. ' : ''}Шукати вулиці й адреси
+            </button>
+          </li>
         </ul>
       )}
       {loading && query.length >= 3 && (

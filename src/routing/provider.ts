@@ -7,6 +7,8 @@ export interface RouteOptions {
   elevationIntervalM?: number;
   /** Скільки додаткових варіантів проїзду просити в рушія. */
   alternates?: number;
+  /** Індекси точок, де машина справді зупиняється й може розвернутись (зарядки). */
+  stopIndexes?: number[];
 }
 
 export interface RouteResult {

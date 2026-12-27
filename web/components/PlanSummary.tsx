@@ -1,4 +1,4 @@
-import type { LatLon, RoutePlan } from '../../src/types';
+import type { RoutePlan, Waypoint } from '../../src/types';
 import { googleMapsPointLink, googleMapsRouteLinks, wazeLegs, wazeLink } from '../lib/links';
 import { paymentHint, priceLabel } from '../lib/payment';
 
@@ -8,19 +8,15 @@ export const fmtDuration = (min: number): string => {
   return h > 0 ? `${h} год ${m} хв` : `${m} хв`;
 };
 
-export function PlanSummary({ plan }: { plan: RoutePlan }) {
-  const routePoints: LatLon[] = [
+export function PlanSummary({ plan, temperatureC }: { plan: RoutePlan; temperatureC?: number }) {
+  const routePoints: Waypoint[] = plan.linkPoints ?? [
     plan.waypoints[0]!,
-    ...plan.stops.map((s) => ({ lat: s.station.lat, lon: s.station.lon })),
+    ...plan.stops.map((s) => ({ lat: s.station.lat, lon: s.station.lon, name: s.station.name })),
     plan.waypoints[plan.waypoints.length - 1]!,
   ];
   const gmapsLinks = googleMapsRouteLinks(routePoints);
 
-  const legLabels = [
-    plan.waypoints[0]?.name ?? 'Старт',
-    ...plan.stops.map((s, i) => `${i + 1}. ${s.station.name}`),
-    plan.waypoints[plan.waypoints.length - 1]?.name ?? 'Фініш',
-  ];
+  const legLabels = routePoints.map((p) => p.name ?? 'Точка');
   const legs = wazeLegs(routePoints, legLabels);
 
   return (
@@ -61,6 +57,10 @@ export function PlanSummary({ plan }: { plan: RoutePlan }) {
                 ` · ${plan.cost.unknownStops} ${plan.cost.unknownStops === 1 ? 'зупинка' : 'зупинок'} без ціни`}
             </span>
           </div>
+        )}
+
+        {temperatureC !== undefined && (
+          <div className="muted">Пораховано для {Math.round(temperatureC)} °C надворі.</div>
         )}
 
         <div className="stop-links">

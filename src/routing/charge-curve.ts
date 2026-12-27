@@ -1,4 +1,41 @@
-import type { Vehicle } from '../types';
+import type { ConnectorType, Station, StationPort, Vehicle } from '../types';
+
+/** Понад цю потужність Type 2 — це вже постійний струм (старі Tesla Supercharger). */
+const MAX_AC_PORT_KW = 43;
+
+function isAcPort(port: StationPort): boolean {
+  if (port.type === 'schuko') return true;
+  // Роз'єм Tesla понад 22 кВт — уже Supercharger.
+  const limitKw = port.type === 'tesla' ? 22 : MAX_AC_PORT_KW;
+  return (port.type === 'type2' || port.type === 'tesla') && port.powerKw <= limitKw;
+}
+
+/**
+ * Скільки кВт ця станція реально віддасть цьому авто.
+ *
+ * `maxPowerKw` станції — найбільше серед усіх портів. Він бреше двічі: змінний
+ * струм обмежений бортовим зарядним (11 кВт у авто проти 22 на колонці), а
+ * найшвидший порт може мати роз'єм, якого в авто немає.
+ */
+export function usableStationPowerKw(
+  station: Station,
+  vehicle: Vehicle,
+  connectors: ConnectorType[] = [],
+): number {
+  const allowed = vehicle.connectors.filter(
+    (c) => connectors.length === 0 || connectors.includes(c),
+  );
+  let best = 0;
+  for (const port of station.ports) {
+    if (!allowed.includes(port.type)) continue;
+    // Невідома потужність порту — спираємось на загальну по станції.
+    const powerKw = port.powerKw > 0 ? port.powerKw : station.maxPowerKw;
+    const limitKw = isAcPort({ ...port, powerKw }) ? vehicle.maxAcPowerKw : vehicle.maxDcPowerKw;
+    best = Math.max(best, Math.min(powerKw, limitKw));
+  }
+  // Деталей портів немає — лишається тільки загальна цифра.
+  return best > 0 ? best : Math.min(station.maxPowerKw, vehicle.maxDcPowerKw);
+}
 
 /** Втрати на зарядці: до батареї доходить менше, ніж видає станція. */
 const CHARGING_EFFICIENCY = 0.92;

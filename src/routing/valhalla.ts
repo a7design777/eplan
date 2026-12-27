@@ -79,7 +79,10 @@ export class ValhallaProvider implements RoutingProvider {
         lat: Number(w.lat.toFixed(6)),
         lon: Number(w.lon.toFixed(6)),
         // Проміжні зупинки — саме зупинки: маршрут не «прошиває» їх наскрізь.
-        type: i === 0 || i === waypoints.length - 1 ? 'break' : 'break_through',
+        type:
+          i === 0 || i === waypoints.length - 1 || opts.stopIndexes?.includes(i)
+            ? 'break'
+            : 'break_through',
       })),
       costing: 'auto',
       costing_options: {
