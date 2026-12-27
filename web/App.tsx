@@ -208,6 +208,14 @@ export function App() {
 
   const waypoints = useMemo(() => slots.filter((s): s is Waypoint => s !== null), [slots]);
 
+  // Адреси спершу шукаємо біля вже заданої точки, інакше — біля того, що на екрані.
+  // Дрібний масштаб не говорить, де людина, тому тоді без підказки.
+  const searchNear =
+    waypoints[0] ??
+    (bbox && bbox.maxLon - bbox.minLon < 10
+      ? { lat: (bbox.minLat + bbox.maxLat) / 2, lon: (bbox.minLon + bbox.maxLon) / 2 }
+      : null);
+
   /**
    * Шар станцій на мапі. Показуємо мережі, обрані як улюблені; якщо жодної
    * не обрано — усі, що влазять у ліміт. Запит іде на кожен рух мапи, тому
@@ -560,6 +568,7 @@ export function App() {
                 </span>
                 <WaypointInput
                   value={slot}
+                  near={searchNear}
                   placeholder={
                     i === 0 ? 'Звідки' : i === slots.length - 1 ? 'Куди' : 'Проміжна точка'
                   }

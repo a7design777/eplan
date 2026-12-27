@@ -9,6 +9,7 @@ import {
   parseUserPrefs,
   ValidationError,
 } from './api/validate';
+import { reverseName, searchPlaces } from './geocode/geocode';
 import { plan } from './routing/planner';
 import { planCacheKey, readPlanCache, writePlanCache } from './routing/plan-cache';
 import { ValhallaProvider } from './routing/valhalla';
@@ -88,32 +89,38 @@ api.get('/networks', async (c) => {
   return c.json(results ?? []);
 });
 
-/** Геокодування через Photon (безкоштовний, без ключа), з кешем у KV. */
+/** Пошук адреси з підказками, з кешем у KV. `lat`/`lon` — біля чого шукати насамперед. */
 api.get('/geocode', async (c) => {
   const q = (c.req.query('q') ?? '').trim();
   if (q.length < 2) return c.json([]);
 
-  const key = `geocode:${q.toLowerCase()}`;
+  // Округлення до градуса: «поруч» потрібне грубе, а кеш не має дробитись.
+  const lat = Math.round(Number(c.req.query('lat') ?? NaN));
+  const lon = Math.round(Number(c.req.query('lon') ?? NaN));
+  const near = Number.isFinite(lat) && Number.isFinite(lon) ? { lat, lon } : null;
+
+  const key = `geocode2:${q.toLowerCase()}${near ? `@${lat},${lon}` : ''}`;
   const cached = await c.env.CACHE.get(key, 'json');
   if (cached) return c.json(cached);
 
-  const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=6&lang=en`;
-  const res = await fetch(url, { headers: { 'User-Agent': 'eplan (e.car-ua.com)' } });
-  if (!res.ok) return c.json({ error: 'Сервіс геокодування недоступний' }, 502);
+  let result;
+  try {
+    result = await searchPlaces(q, near);
+  } catch (err) {
+    console.error('Геокодування недоступне', err);
+    return c.json({ error: 'Сервіс геокодування недоступний' }, 502);
+  }
 
-  const data = (await res.json()) as {
-    features?: { geometry: { coordinates: [number, number] }; properties: Record<string, string> }[];
-  };
-  const out = (data.features ?? []).map((f) => ({
-    lon: f.geometry.coordinates[0],
-    lat: f.geometry.coordinates[1],
-    name: [f.properties.name, f.properties.city, f.properties.state, f.properties.country]
-      .filter((v, i, arr) => v && arr.indexOf(v) === i)
-      .join(', '),
-  }));
+  c.header('X-Geocoder', result.source);
+  if (result.photonError) {
+    console.warn('Photon не відповів:', result.photonError);
+    c.header('X-Photon-Error', result.photonError.replace(/[^\x20-\x7e]/g, '?').slice(0, 100));
+  }
 
-  await c.env.CACHE.put(key, JSON.stringify(out), { expirationTtl: 30 * 24 * 3600 });
-  return c.json(out);
+  // Запасні відповіді бідніші (лише міста) — не тримаємо їх довго.
+  const ttl = result.source === 'photon' ? 30 * 24 * 3600 : 3600;
+  await c.env.CACHE.put(key, JSON.stringify(result.places), { expirationTtl: ttl });
+  return c.json(result.places);
 });
 
 /** Зворотне геокодування: клік по мапі → людська назва точки. */
@@ -125,30 +132,17 @@ api.get('/reverse', async (c) => {
   }
 
   // Округлення до ~100 м: сусідні кліки по одному місцю б'ють в один запис кешу.
-  const key = `reverse:${lat.toFixed(3)},${lon.toFixed(3)}`;
-  const cached = await c.env.CACHE.get(key, 'json');
-  if (cached) return c.json(cached);
+  const key = `reverse2:${lat.toFixed(3)},${lon.toFixed(3)}`;
+  // Кешуємо лише назву: координати мають лишитись саме ті, куди клікнули.
+  const cached = await c.env.CACHE.get(key);
+  if (cached) return c.json({ lat, lon, name: cached });
 
-  const url = `https://photon.komoot.io/reverse?lat=${lat}&lon=${lon}&lang=en`;
-  const res = await fetch(url, { headers: { 'User-Agent': 'eplan (e.car-ua.com)' } });
-
+  const name = await reverseName({ lat, lon });
   // Без назви точка все одно придатна — покажемо координати.
-  const fallback = { lat, lon, name: `${lat.toFixed(4)}, ${lon.toFixed(4)}` };
-  if (!res.ok) return c.json(fallback);
+  if (!name) return c.json({ lat, lon, name: `${lat.toFixed(4)}, ${lon.toFixed(4)}` });
 
-  const data = (await res.json()) as {
-    features?: { properties: Record<string, string> }[];
-  };
-  const props = data.features?.[0]?.properties;
-  const name = props
-    ? [props.name, props.street, props.city, props.state, props.country]
-        .filter((v, i, arr) => v && arr.indexOf(v) === i)
-        .join(', ')
-    : '';
-
-  const out = name ? { lat, lon, name } : fallback;
-  await c.env.CACHE.put(key, JSON.stringify(out), { expirationTtl: 30 * 24 * 3600 });
-  return c.json(out);
+  await c.env.CACHE.put(key, name, { expirationTtl: 30 * 24 * 3600 });
+  return c.json({ lat, lon, name });
 });
 
 /** Станції у видимій частині мапи — для шару «показати мережі». */
