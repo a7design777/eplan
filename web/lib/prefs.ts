@@ -58,3 +58,22 @@ export function saveLocalPrefs(prefs: UserPrefs): void {
     // Приватний режим — не привід ламати застосунок.
   }
 }
+
+const SHEET_KEY = 'eplan.sheetCollapsed';
+
+/** Чи згорнув користувач вікно маршруту на телефоні. Це властивість пристрою, не акаунту. */
+export function loadSheetCollapsed(): boolean {
+  try {
+    return localStorage.getItem(SHEET_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveSheetCollapsed(collapsed: boolean): void {
+  try {
+    localStorage.setItem(SHEET_KEY, collapsed ? '1' : '0');
+  } catch {
+    // Приватний режим — не критично.
+  }
+}

@@ -18,8 +18,10 @@ import { StationDetails } from './components/StationDetails';
 import {
   loadLocalPrefs,
   loadMapNetworks,
+  loadSheetCollapsed,
   saveLocalPrefs,
   saveMapNetworks,
+  saveSheetCollapsed,
 } from './lib/prefs';
 import { clearRouteLink, decodeRouteLink, encodeRouteLink } from './lib/share';
 import type {
@@ -85,11 +87,19 @@ export function App() {
   const [variant, setVariant] = useState<string>('primary');
 
   const [pickMode, setPickMode] = useState(false);
-  const [sheet, setSheet] = useState<SheetState>('half');
+  const [sheet, setSheet] = useState<SheetState>(() => (loadSheetCollapsed() ? 'peek' : 'half'));
   const dragStartY = useRef<number | null>(null);
   /** Жест уже змінив висоту — клік, що прилетить слідом, треба пропустити. */
   const draggedRef = useRef(false);
   const errorRef = useRef<HTMLDivElement>(null);
+  /**
+   * Висота, яку обрав сам користувач, — її й пам'ятаємо. Автоматичні зміни
+   * (після розрахунку, під час постановки точок) ідуть повз, через setSheet.
+   */
+  const chooseSheet = (next: SheetState) => {
+    setSheet(next);
+    saveSheetCollapsed(next === 'peek');
+  };
   /** Станції, які користувач сам призначив зупинками на мапі. */
   const [forcedStationIds, setForcedStationIds] = useState<number[]>([]);
   const [selectedStation, setSelectedStation] = useState<Station | null>(null);
@@ -483,8 +493,8 @@ export function App() {
             const dy = e.clientY - start;
             if (Math.abs(dy) < 30) return;
             draggedRef.current = true;
-            if (dy < 0) setSheet(sheet === 'peek' ? 'half' : 'full');
-            else setSheet(sheet === 'full' ? 'half' : 'peek');
+            if (dy < 0) chooseSheet(sheet === 'peek' ? 'half' : 'full');
+            else chooseSheet(sheet === 'full' ? 'half' : 'peek');
           }}
           onPointerCancel={() => {
             dragStartY.current = null;
@@ -500,10 +510,10 @@ export function App() {
             className="sheet-handle"
             aria-label={sheet === 'peek' ? 'Розгорнути панель' : 'Згорнути панель'}
             aria-expanded={sheet !== 'peek'}
-            onClick={() => setSheet(sheet === 'peek' ? 'half' : 'peek')}
+            onClick={() => chooseSheet(sheet === 'peek' ? 'half' : 'peek')}
           />
           <div className="sheet-row">
-            <button type="button" className="sheet-info" onClick={() => setSheet('half')}>
+            <button type="button" className="sheet-info" onClick={() => chooseSheet('half')}>
               <strong>
                 {shownPlan
                   ? `${fmtDuration(shownPlan.totalDurationMin)} · ${Math.round(shownPlan.totalDistanceKm)} км`
@@ -530,6 +540,9 @@ export function App() {
               v{__APP_VERSION__}
             </span>
           </div>
+          <button type="button" className="btn sheet-collapse" onClick={() => chooseSheet('peek')}>
+            Згорнути ▾
+          </button>
           {user ? (
             <>
               <span className="muted" title={user.email}>
