@@ -16,6 +16,7 @@ import { ValhallaProvider } from './routing/valhalla';
 import { midpointAlong } from './lib/geo';
 import { temperatureAt } from './routing/weather';
 import { importStations } from './stations/import';
+import { listNetworks } from './stations/networks';
 import { stationsInBbox } from './stations/query';
 import type { Env, PlanRequest, Vehicle } from './types';
 
@@ -23,6 +24,13 @@ type App = { Bindings: Env; Variables: { user: AuthUser } };
 
 const app = new Hono<App>();
 const api = new Hono<App>();
+
+/** Кеш на краю Cloudflare: безкоштовний і без денних лімітів. Тип із DOM про `default` не знає. */
+const edgeCache = (): Cache => (caches as unknown as { default: Cache }).default;
+
+const isDbLimitError = (message: string): boolean => /D1.*limit/i.test(message);
+const DB_LIMIT_MESSAGE =
+  'Денний ліміт бази станцій вичерпано. Він відновиться о 00:00 UTC (о 02:00 за Києвом).';
 
 /**
  * Перетворює помилку на текст, зрозумілий людині.
@@ -33,6 +41,7 @@ const api = new Hono<App>();
  */
 function describePlanError(err: Error): string {
   const message = err.message ?? '';
+  if (isDbLimitError(message)) return DB_LIMIT_MESSAGE;
   if (!message.startsWith('Valhalla')) return message || 'Внутрішня помилка';
 
   // Частина відмов рушія постійні: чекати й повторювати безглуздо, треба
@@ -69,6 +78,7 @@ api.onError((err, c) => {
   console.error('API error', c.req.path, err);
 
   const message = err.message ?? '';
+  if (isDbLimitError(message)) return c.json({ error: DB_LIMIT_MESSAGE }, 503);
   if (message.startsWith('Valhalla')) {
     return c.json(
       { error: describePlanError(err) },
@@ -80,15 +90,7 @@ api.onError((err, c) => {
 
 api.get('/vehicles', (c) => c.json(vehicles as Vehicle[]));
 
-api.get('/networks', async (c) => {
-  const { results } = await c.env.DB.prepare(
-    `SELECT n.id, n.name, COUNT(s.id) AS station_count
-     FROM networks n JOIN stations s ON s.network_id = n.id
-     GROUP BY n.id HAVING station_count > 0
-     ORDER BY station_count DESC`,
-  ).all();
-  return c.json(results ?? []);
-});
+api.get('/networks', async (c) => c.json(await listNetworks(c.env)));
 
 /** Пошук адреси з підказками, з кешем у KV. `lat`/`lon` — біля чого шукати насамперед. */
 api.get('/geocode', async (c) => {
@@ -174,19 +176,44 @@ api.get('/stations', async (c) => {
   // Запитуємо на одну більше за ліміт: якщо прийшла — станцій більше, ніж
   // показуємо, і про це треба сказати, а не мовчки обрізати.
   const limit = 400;
+  // Межі округлюємо назовні до 0.25°: дрібні зсуви мапи потрапляють в один запис
+  // кешу й не читають базу вдруге.
+  const snap = (v: number, round: (x: number) => number) => round(v * 4) / 4;
+  const box = {
+    minLat: snap(minLat, Math.floor),
+    maxLat: snap(maxLat, Math.ceil),
+    minLon: snap(minLon, Math.floor),
+    maxLon: snap(maxLon, Math.ceil),
+  };
+  const minPowerKw = Number.isFinite(Number(q.minPowerKw)) ? Number(q.minPowerKw) : 50;
+  const freeOnly = q.freeOnly === '1';
+  const cacheUrl = new URL('/cache/stations', c.req.url);
+  cacheUrl.search = new URLSearchParams({
+    box: `${box.minLat},${box.maxLat},${box.minLon},${box.maxLon}`,
+    n: networkIds.join(','),
+    p: String(minPowerKw),
+    f: freeOnly ? '1' : '0',
+  }).toString();
+  const hit = await edgeCache().match(cacheUrl.toString());
+  if (hit) return new Response(hit.body, hit);
+
   const rows = await stationsInBbox(c.env, {
-    minLat,
-    maxLat,
-    minLon,
-    maxLon,
+    ...box,
     networkIds,
-    minPowerKw: Number.isFinite(Number(q.minPowerKw)) ? Number(q.minPowerKw) : 50,
-    freeOnly: q.freeOnly === '1',
+    minPowerKw,
+    freeOnly,
     limit: limit + 1,
   });
 
   const truncated = rows.length > limit;
-  return c.json({ stations: truncated ? rows.slice(0, limit) : rows, truncated, limit });
+  const response = c.json({
+    stations: truncated ? rows.slice(0, limit) : rows,
+    truncated,
+    limit,
+  });
+  response.headers.set('Cache-Control', 'public, max-age=21600');
+  c.executionCtx.waitUntil(edgeCache().put(cacheUrl.toString(), response.clone()));
+  return response;
 });
 
 /** Підставляє реальну температуру, якщо користувач не задав її вручну. */
