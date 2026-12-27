@@ -1,0 +1,133 @@
+import type { LatLon, Waypoint } from '../types';
+import { haversineKm } from '../lib/geo';
+
+/**
+ * Геокодування: Photon, а коли він відмовляє — запасні безкоштовні сервіси.
+ *
+ * Публічний Photon не дає жодних гарантій і вже переставав відповідати нашому
+ * Worker'у: пошук адрес тоді зникав повністю. Запасний для пошуку — Open-Meteo
+ * (знає лише міста й індекси). Nominatim для пошуку з підказками не годиться:
+ * його правила це прямо забороняють. Для одного кліку по мапі — дозволяють.
+ */
+const PHOTON = 'https://photon.komoot.io';
+const OPEN_METEO = 'https://geocoding-api.open-meteo.com/v1/search';
+const NOMINATIM_REVERSE = 'https://nominatim.openstreetmap.org/reverse';
+
+const HEADERS = { 'User-Agent': 'eplan/1.0 (+https://e.car-ua.com)' };
+const LIMIT = 6;
+const TIMEOUT_MS = 6000;
+
+export type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
+
+export interface SearchResult {
+  places: Waypoint[];
+  source: 'photon' | 'open-meteo';
+  /** Чим відповів Photon, якщо довелось брати запасний: без цього причину не з'ясувати. */
+  photonError?: string;
+}
+
+/** Однакові сусідні частини («Berlin, Berlin, Germany») у назві зайві. */
+const joinName = (parts: (string | undefined)[]): string =>
+  parts.filter((v, i, arr) => v && arr.indexOf(v) === i).join(', ');
+
+async function getJson<T>(fetcher: Fetcher, url: string): Promise<T> {
+  const res = await fetcher(url, { headers: HEADERS, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as T;
+}
+
+interface PhotonResponse {
+  features?: { geometry: { coordinates: [number, number] }; properties: Record<string, string> }[];
+}
+
+async function photonSearch(fetcher: Fetcher, q: string, near: LatLon | null): Promise<Waypoint[]> {
+  const bias = near ? `&lat=${near.lat}&lon=${near.lon}` : '';
+  const data = await getJson<PhotonResponse>(
+    fetcher,
+    `${PHOTON}/api/?q=${encodeURIComponent(q)}&limit=${LIMIT}&lang=en${bias}`,
+  );
+  return (data.features ?? []).map((f) => ({
+    lon: f.geometry.coordinates[0],
+    lat: f.geometry.coordinates[1],
+    name: joinName([f.properties.name, f.properties.city, f.properties.state, f.properties.country]),
+  }));
+}
+
+interface OpenMeteoResponse {
+  results?: {
+    name: string;
+    latitude: number;
+    longitude: number;
+    admin1?: string;
+    country?: string;
+  }[];
+}
+
+async function openMeteoSearch(
+  fetcher: Fetcher,
+  q: string,
+  near: LatLon | null,
+): Promise<Waypoint[]> {
+  // Мова впливає і на те, за якими назвами шукати: кирилиці потрібна українська.
+  const language = /[\u0400-\u04FF]/.test(q) ? 'uk' : 'en';
+  // Беремо із запасом: сервіс не вміє «поруч», тож сортуємо самі.
+  const data = await getJson<OpenMeteoResponse>(
+    fetcher,
+    `${OPEN_METEO}?name=${encodeURIComponent(q)}&count=20&language=${language}`,
+  );
+  const places = (data.results ?? []).map((r) => ({
+    lat: r.latitude,
+    lon: r.longitude,
+    name: joinName([r.name, r.admin1, r.country]),
+  }));
+  // Без підказки «де я» лишаємо порядок сервісу: спершу найбільші міста.
+  if (near) places.sort((a, b) => haversineKm(near, a) - haversineKm(near, b));
+  return places.slice(0, LIMIT);
+}
+
+/** Кидає помилку лише тоді, коли не відповіли обидва сервіси. */
+export async function searchPlaces(
+  q: string,
+  near: LatLon | null,
+  fetcher: Fetcher = (url, init) => fetch(url, init),
+): Promise<SearchResult> {
+  try {
+    return { places: await photonSearch(fetcher, q, near), source: 'photon' };
+  } catch (err) {
+    const photonError = (err as Error).message;
+    return {
+      places: await openMeteoSearch(fetcher, q, near),
+      source: 'open-meteo',
+      photonError,
+    };
+  }
+}
+
+/** Назва точки за координатами. null — жоден сервіс не відповів. */
+export async function reverseName(
+  point: LatLon,
+  fetcher: Fetcher = (url, init) => fetch(url, init),
+): Promise<string | null> {
+  const { lat, lon } = point;
+  try {
+    const data = await getJson<PhotonResponse>(
+      fetcher,
+      `${PHOTON}/reverse?lat=${lat}&lon=${lon}&lang=en`,
+    );
+    const p = data.features?.[0]?.properties;
+    const name = p ? joinName([p.name, p.street, p.city, p.state, p.country]) : '';
+    if (name) return name;
+  } catch {
+    // Пробуємо запасний.
+  }
+
+  try {
+    const data = await getJson<{ display_name?: string }>(
+      fetcher,
+      `${NOMINATIM_REVERSE}?lat=${lat}&lon=${lon}&format=jsonv2&accept-language=uk`,
+    );
+    return data.display_name ?? null;
+  } catch {
+    return null;
+  }
+}

@@ -1,21 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import type { Waypoint } from '../../src/types';
+import type { LatLon, Waypoint } from '../../src/types';
 
 interface Props {
   value: Waypoint | null;
   placeholder: string;
+  /** Біля чого шукати насамперед. */
+  near?: LatLon | null;
   onChange: (w: Waypoint | null) => void;
 }
 
 /** Поле адреси з підказками. Пошук стартує лише після паузи в наборі. */
-export function WaypointInput({ value, placeholder, onChange }: Props) {
+export function WaypointInput({ value, placeholder, near, onChange }: Props) {
   const [query, setQuery] = useState(value?.name ?? '');
   const [options, setOptions] = useState<Waypoint[]>([]);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
   const pickedRef = useRef(value?.name ?? '');
+
+  // Через ref: рух мапи не має перезапускати вже набраний пошук.
+  const nearRef = useRef(near);
+  nearRef.current = near;
 
   useEffect(() => {
     setQuery(value?.name ?? '');
@@ -32,7 +38,7 @@ export function WaypointInput({ value, placeholder, onChange }: Props) {
     setLoading(true);
     const timer = setTimeout(async () => {
       try {
-        const results = await api.geocode(query);
+        const results = await api.geocode(query, nearRef.current);
         if (!cancelled) {
           setOptions(results);
           setOpen(true);
