@@ -321,3 +321,36 @@ export function midpointAlong(points: LatLon[]): LatLon {
   }
   return points[0]!;
 }
+
+/**
+ * Префікси geohash, що накривають прямокутник: вибірка станцій іде по їхньому
+ * індексу й читає лише видиму область, а не всю таблицю.
+ */
+export function bboxGeohashPrefixes(
+  minLat: number,
+  maxLat: number,
+  minLon: number,
+  maxLon: number,
+  maxCells = 80,
+): string[] {
+  let cells: string[] = [];
+  for (const length of [4, 3, 2]) {
+    // Розмір комірки: біти по черзі дістаються довготі й широті.
+    const latStep = 180 / 2 ** Math.floor((length * 5) / 2);
+    const lonStep = 360 / 2 ** Math.ceil((length * 5) / 2);
+    const rows = Math.floor((maxLat + 90) / latStep) - Math.floor((minLat + 90) / latStep) + 1;
+    const cols = Math.floor((maxLon + 180) / lonStep) - Math.floor((minLon + 180) / lonStep) + 1;
+    if (rows * cols > maxCells && length > 2) continue;
+
+    cells = [];
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const lat = (Math.floor((minLat + 90) / latStep) + r + 0.5) * latStep - 90;
+        const lon = (Math.floor((minLon + 180) / lonStep) + c + 0.5) * lonStep - 180;
+        cells.push(geohashEncode(lat, lon, length));
+      }
+    }
+    break;
+  }
+  return cells;
+}

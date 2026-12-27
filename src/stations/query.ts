@@ -7,7 +7,7 @@ import type {
   Station,
   StationPort,
 } from '../types';
-import { corridorGeohashes } from '../lib/geo';
+import { bboxGeohashPrefixes, corridorGeohashes } from '../lib/geo';
 
 /**
  * D1 обмежує кількість зв'язаних параметрів у запиті сотнею, тому IN по комірках
@@ -97,6 +97,13 @@ export async function stationsInBbox(env: Env, q: BboxQuery): Promise<Station[]>
   const conditions = ['s.lat BETWEEN ? AND ?', 's.lon BETWEEN ? AND ?', 's.max_power_kw >= ?'];
   const params: unknown[] = [q.minLat, q.maxLat, q.minLon, q.maxLon, q.minPowerKw];
 
+  // Без цього D1 ішов по індексу потужності й читав десятки тисяч рядків на кожен
+  // зсув мапи. Префікси складаються лише з алфавіту geohash, тож їх можна вбудувати.
+  const ranges = bboxGeohashPrefixes(q.minLat, q.maxLat, q.minLon, q.maxLon).map(
+    (p) => `(s.geohash5 >= '${p}' AND s.geohash5 < '${p}{')`,
+  );
+  conditions.push(`(${ranges.join(' OR ')})`);
+
   // id мереж уже провалідовані як числа, тому вбудовуємо їх у SQL:
   // список буває довгим і разом з рештою вилазить за ліміт параметрів D1.
   if (q.networkIds.length > 0) {
@@ -110,7 +117,7 @@ export async function stationsInBbox(env: Env, q: BboxQuery): Promise<Station[]>
             n.name AS network_name, s.is_free, s.port_count, s.country_code, s.address,
             s.usage_cost, s.access_type, s.last_verified, s.connections,
             s.status_operational, s.pay_at_location, s.membership_required, s.access_key_required
-     FROM stations s
+     FROM stations s INDEXED BY idx_stations_geohash5
      LEFT JOIN networks n ON n.id = s.network_id
      WHERE ${conditions.join(' AND ')}
      ORDER BY s.max_power_kw DESC
