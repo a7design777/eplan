@@ -36,9 +36,30 @@ describe('пошук адрес', () => {
     expect(r.places[0]?.name).toBe('Берлін, Німеччина');
   });
 
-  it('у запасному сортує за близькістю', async () => {
-    const r = await searchPlaces('Берлін', { lat: 44, lon: -71 }, { fetcher: photonDown });
-    expect(r.places[0]?.name).toContain('США');
+  it('у запасному ставить точну назву й велике місто перед близьким селом', async () => {
+    const r = await searchPlaces('Munich', { lat: 52.5, lon: 13.4 }, {
+      fetcher: async (url) =>
+        url.includes('photon')
+          ? json({}, 521)
+          : json({
+              results: [
+                { name: 'Mnich', latitude: 49, longitude: 15 },
+                { name: 'Munich', latitude: 48.1, longitude: 11.6, population: 1500000 },
+              ],
+            }),
+    });
+    expect(r.places[0]?.name).toBe('Munich');
+  });
+
+  it('з ключем Geoapify підказує вулиці під час набору', async () => {
+    const r = await searchPlaces('Хрещатик', null, {
+      geoapifyKey: 'k',
+      fetcher: async (url) =>
+        url.includes('geoapify')
+          ? json({ results: [{ lat: 50, lon: 30, formatted: 'вулиця Хрещатик' }] })
+          : photonDown(url),
+    });
+    expect(r.source).toBe('geoapify');
   });
 
   it('вулиці через Nominatim шукає лише після явного «Пошук»', async () => {

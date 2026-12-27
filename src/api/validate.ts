@@ -135,7 +135,14 @@ export function parsePlanRequest(body: unknown): PlanRequest {
   const forcedRaw = Array.isArray(body.forcedStationIds) ? body.forcedStationIds : [];
   if (forcedRaw.length > 20) throw new ValidationError('Забагато обраних вручну зупинок');
 
+  const excludedRaw = Array.isArray(body.excludedStationIds) ? body.excludedStationIds : [];
+  if (excludedRaw.length > 100) throw new ValidationError('Забагато відкинутих станцій');
+
   return {
+    excludedStationIds: excludedRaw.map((id, i) =>
+      num(id, `excludedStationIds[${i}]`, 1, 1e12),
+    ),
+    drivenKm: num(body.drivenKm ?? 0, 'drivenKm', 0, 100000),
     waypoints: wpRaw.map(parseWaypoint),
     vehicle: parseVehicle(body.vehicle),
     startSocPct,

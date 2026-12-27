@@ -20,7 +20,9 @@ const TTL_S = 3600;
 export async function planCacheKey(req: PlanRequest): Promise<string> {
   const shape = {
     // Міняти разом із логікою розрахунку, інакше година старих планів із кешу.
-    rev: 2,
+    rev: 3,
+    e: [...(req.excludedStationIds ?? [])].sort((a, b) => a - b),
+    d: Math.round(req.drivenKm ?? 0),
     w: req.waypoints.map((p) => [Number(p.lat.toFixed(4)), Number(p.lon.toFixed(4))]),
     v: {
       b: req.vehicle.batteryKwh,
