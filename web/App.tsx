@@ -736,6 +736,15 @@ export function App() {
                 + Проміжна точка
               </button>
             )}
+            {/* Підпис — умова безкоштовного тарифу геокодера. */}
+            <a
+              className="muted"
+              href="https://www.geoapify.com/"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Пошук адрес: Powered by Geoapify
+            </a>
           </div>
 
           {vehicle && (
